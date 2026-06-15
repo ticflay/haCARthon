@@ -1,0 +1,52 @@
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+@import 'tailwindcss';
+@import 'leaflet/dist/leaflet.css';
+
+@theme {
+  --font-display: 'Bricolage Grotesque', sans-serif;
+  --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
+
+  /* Cartographic / environmental palette */
+  --color-forest-900: #1b4332;
+  --color-forest-800: #235138;
+  --color-forest-700: #2d6a4f;
+  --color-forest-600: #40916c;
+  --color-moss-500: #52796f;
+  --color-moss-100: #d8e3df;
+  --color-earth-500: #b08968;
+  --color-earth-300: #d8c3ac;
+  --color-paper-50: #f4f1ea;
+  --color-paper-100: #ebe6da;
+  --color-ink-900: #1a2e22;
+  --color-ink-600: #4b5f54;
+
+  --animate-sheet-in: sheet-in 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  color: var(--color-ink-900);
+}
+
+/* Soften Leaflet's default chrome to match the palette */
+.leaflet-container {
+  font-family: var(--font-sans);
+}
