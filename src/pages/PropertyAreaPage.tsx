@@ -4,6 +4,7 @@ import { StepProgress } from '../components/StepProgress'
 import { PropertyMap } from '../components/PropertyMap'
 import { LocationCard } from '../components/LocationCard'
 import { PlaceSearch } from '../components/PlaceSearch'
+import { MethodChoice, type LocationPermission } from '../components/MethodChoice'
 import { useGeolocation } from '../hooks/useGeolocation'
 import {
   BRAZIL_CENTER,
@@ -17,7 +18,9 @@ import {
   createDraft,
   loadDraft,
   updateDraftLocation,
+  updateDraftMethod,
   type DelimitationDraft,
+  type DelimitationMethod,
   type DraftLocation,
 } from '../lib/delimitationDraft'
 
@@ -51,6 +54,19 @@ function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString('pt-BR')
 }
 
+function statusLabel(method: DelimitationMethod | null): string {
+  if (method === 'draw') return 'Desenho no mapa · em breve'
+  if (method === 'walk') return 'Caminhada pelo limite · em breve'
+  return 'Delimitação em andamento · salvo'
+}
+
+// With two methods, the bar offers the other one directly (no modal).
+function switchActionLabel(method: DelimitationMethod | null): string {
+  if (method === 'draw') return 'Caminhar pelo limite'
+  if (method === 'walk') return 'Desenhar no mapa'
+  return 'Marcar limite'
+}
+
 export function PropertyAreaPage() {
   const [state, dispatch] = useReducer(reducer, undefined, makeInitialState)
   const [expanded, setExpanded] = useState(false)
@@ -60,18 +76,59 @@ export function PropertyAreaPage() {
   // A saved draft was restored on load: ask to resume before doing anything.
   const [resumePending, setResumePending] = useState(() => Boolean(loadDraft()))
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
+  // Switching the marking method is one tap on the bar — confirm it first.
+  const [confirmingSwitch, setConfirmingSwitch] = useState(false)
   // Mobile only: once the user's position is found, the card collapses to a
   // compact bar (select / modify); "modify" reopens the full card.
   const [minimized, setMinimized] = useState(false)
+  // Step 1 of delimitation: the method-choice overlay is open.
+  const [choiceOpen, setChoiceOpen] = useState(false)
+  // Drives the "walk" gate; kept in sync with the browser permission state.
+  const [locationPermission, setLocationPermission] =
+    useState<LocationPermission>('unknown')
 
   const { request } = useGeolocation({
     onSuccess: (coords) => {
       dispatch({ type: 'LOCATION_OK', coords })
       setMinimized(true)
+      setLocationPermission('granted')
     },
-    onDenied: () => dispatch({ type: 'PERMISSION_DENIED' }),
+    onDenied: () => {
+      dispatch({ type: 'PERMISSION_DENIED' })
+      setLocationPermission('denied')
+    },
     onError: () => dispatch({ type: 'LOCATION_ERROR' }),
   })
+
+  // Reflect the real browser geolocation permission (also updates on change).
+  useEffect(() => {
+    const perms = navigator.permissions
+    if (!perms?.query) return
+    let status: PermissionStatus | null = null
+    perms
+      .query({ name: 'geolocation' as PermissionName })
+      .then((s) => {
+        status = s
+        setLocationPermission(s.state)
+        s.onchange = () => setLocationPermission(s.state)
+      })
+      .catch(() => {})
+    return () => {
+      if (status) status.onchange = null
+    }
+  }, [])
+
+  // Trigger the native permission prompt without moving the pin (used by the
+  // "walk" gate). Success/denial updates the permission state.
+  const requestLocationPermission = useCallback(() => {
+    if (!('geolocation' in navigator)) return
+    navigator.geolocation.getCurrentPosition(
+      () => setLocationPermission('granted'),
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) setLocationPermission('denied')
+      },
+    )
+  }, [])
 
   const handleUseLocation = useCallback(() => {
     dispatch({ type: 'USE_LOCATION' })
@@ -117,8 +174,8 @@ export function PropertyAreaPage() {
     marker: state.marker,
   }
 
-  // Confirming the region starts delimitation. Reuses the existing draft (when
-  // coming back to adjust the location) instead of creating a duplicate.
+  // Confirming the region starts delimitation and opens the method choice
+  // (Step 1). Reuses the existing draft instead of creating a duplicate.
   function confirmLocation() {
     setDraft((prev) =>
       prev
@@ -126,17 +183,50 @@ export function PropertyAreaPage() {
         : createDraft(currentLocation),
     )
     setDelimitationStarted(true)
+    setChoiceOpen(true)
   }
 
   // From the in-progress step, go back to adjust the region (pin stays put).
   function changeLocation() {
     setMinimized(false)
+    setChoiceOpen(false)
     setDelimitationStarted(false)
   }
 
   function continueDraft() {
     setResumePending(false)
     setDelimitationStarted(true)
+    // No method yet → choose it; method already set → resume its (placeholder) flow.
+    setChoiceOpen(!draft?.method)
+  }
+
+  // Step 1: pick a method, persist it and route to its flow (placeholder for now).
+  function selectMethod(method: DelimitationMethod) {
+    setDraft((prev) => (prev ? updateDraftMethod(prev, method) : prev))
+    setChoiceOpen(false)
+  }
+
+  // With only two methods, the status bar switches straight to the other one.
+  // No method yet, or switching to walk without permission → open Step 1.
+  // A direct switch asks for confirmation first (it's a single tap).
+  function switchMethod() {
+    const current = draft?.method ?? null
+    if (!current) {
+      setChoiceOpen(true)
+      return
+    }
+    const other: DelimitationMethod = current === 'draw' ? 'walk' : 'draw'
+    if (other === 'walk' && locationPermission !== 'granted') {
+      setChoiceOpen(true)
+      return
+    }
+    setConfirmingSwitch(true)
+  }
+
+  function confirmSwitch() {
+    const current = draft?.method ?? null
+    if (current) selectMethod(current === 'draw' ? 'walk' : 'draw')
+    setConfirmingSwitch(false)
   }
 
   // "Começar de novo": discard the draft and go back to the location card,
@@ -147,6 +237,7 @@ export function PropertyAreaPage() {
     setResumePending(false)
     setConfirmingDiscard(false)
     setMinimized(false)
+    setChoiceOpen(false)
   }
 
   const isSearching = state.status === 'searching'
@@ -157,7 +248,10 @@ export function PropertyAreaPage() {
   // These work in expanded mode too — expanding only hides the header chrome.
   const definingRegion = !resumePending && !delimitationStarted
   const showResume = resumePending && !delimitationStarted
-  const showActiveChip = delimitationStarted
+  // In progress: either the method-choice overlay (Step 1) or the status bar.
+  const showMethodChoice = delimitationStarted && choiceOpen
+  const showActiveChip = delimitationStarted && !choiceOpen
+  const method = draft?.method ?? null
 
   return (
     <div className="relative flex h-full w-full flex-col">
@@ -263,25 +357,75 @@ export function PropertyAreaPage() {
           </>
         )}
 
-        {/* In progress: compact non-blocking status + a clear way back to the
-            location step. */}
+        {/* In progress: non-blocking status of the delimitation + actions to
+            mark/switch the boundary method and to change the location. */}
         {showActiveChip && (
-          <div className="pointer-events-auto absolute bottom-5 left-1/2 z-1000 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-paper-50 p-1.5 pl-4 shadow-2xl shadow-forest-900/25 animate-sheet-in">
-            <span className="flex items-center gap-2 whitespace-nowrap text-sm font-medium text-forest-800">
+          <div className="pointer-events-auto absolute bottom-5 left-1/2 z-1000 w-[min(92vw,22rem)] -translate-x-1/2 animate-sheet-in rounded-2xl bg-paper-50 p-3 shadow-2xl shadow-forest-900/25">
+            <span className="flex items-center gap-2 px-1 text-sm font-medium text-forest-800">
               <CheckIcon />
-              Em andamento · salvo
+              {statusLabel(method)}
             </span>
-            <button
-              type="button"
-              onClick={changeLocation}
-              className="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-forest-700 px-3 py-2 text-sm font-medium text-paper-50 transition hover:bg-forest-800 active:scale-95"
-            >
-              <PinIcon />
-              Mudar localização
-            </button>
+            <div className="mt-2 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={switchMethod}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-forest-700 px-3 py-2.5 text-sm font-medium text-paper-50 transition hover:bg-forest-800 active:scale-[0.99]"
+              >
+                {method && <SwapIcon />}
+                {switchActionLabel(method)}
+              </button>
+              <button
+                type="button"
+                onClick={changeLocation}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2.5 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99]"
+              >
+                <PinIcon />
+                Mudar localização
+              </button>
+            </div>
           </div>
         )}
+
+        {/* Step 1: full-screen method choice over the persistent map. */}
+        {showMethodChoice && (
+          <MethodChoice
+            permission={locationPermission}
+            onSelect={selectMethod}
+            onRequestPermission={requestLocationPermission}
+            onBack={() => setChoiceOpen(false)}
+          />
+        )}
       </div>
+
+      {/* Switching method is a single tap — confirm before changing. */}
+      {confirmingSwitch && (
+        <div className="absolute inset-0 z-1000 flex items-center justify-center bg-forest-900/50 p-5">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+            <h3 className="font-display text-lg font-semibold text-forest-900">
+              Trocar a forma de marcar?
+            </h3>
+            <p className="mt-2 text-sm text-ink-600">
+              Você vai mudar para <strong className="text-ink-900">{switchActionLabel(method)}</strong>.
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                className={secondaryButton}
+                onClick={() => setConfirmingSwitch(false)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className={primaryButton}
+                onClick={confirmSwitch}
+              >
+                Trocar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Destructive action keeps a focused confirmation. */}
       {confirmingDiscard && (
@@ -402,6 +546,27 @@ function CloseIcon() {
       aria-hidden="true"
     >
       <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  )
+}
+
+function SwapIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 4 3 8l4 4" />
+      <path d="M3 8h14" />
+      <path d="m17 20 4-4-4-4" />
+      <path d="M21 16H7" />
     </svg>
   )
 }
