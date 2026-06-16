@@ -1,12 +1,36 @@
 import { useState, type ReactNode } from 'react'
 
+type BottomSheetProps = {
+  children: ReactNode
+  /** Controlled open state. Falls back to internal state when omitted. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  /** Label for the floating reopen button. */
+  reopenLabel?: string
+  /** When false, hides the floating reopen button (another control takes over). */
+  showReopen?: boolean
+}
+
 /**
  * A panel that can be dismissed so the map takes focus, and brought back with a
  * floating button. Mobile: bottom sheet sliding down. Desktop (md+): floating
  * card top-left sliding out to the left. The map always stays dominant.
  */
-export function BottomSheet({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(true)
+export function BottomSheet({
+  children,
+  open: controlledOpen,
+  onOpenChange,
+  reopenLabel = 'Localizar',
+  showReopen = true,
+}: BottomSheetProps) {
+  const [internalOpen, setInternalOpen] = useState(true)
+  const isControlled = controlledOpen !== undefined
+  const open = isControlled ? controlledOpen : internalOpen
+
+  const setOpen = (next: boolean) => {
+    if (isControlled) onOpenChange?.(next)
+    else setInternalOpen(next)
+  }
 
   return (
     <>
@@ -42,14 +66,14 @@ export function BottomSheet({ children }: { children: ReactNode }) {
 
       {/* Floating button to bring the panel back. Bottom-right on mobile,
           top-left (where the card lives) on desktop. */}
-      {!open && (
+      {!open && showReopen && (
         <button
           type="button"
           onClick={() => setOpen(true)}
           className="pointer-events-auto absolute bottom-5 left-5 z-1000 flex items-center gap-2 rounded-full bg-forest-700 py-3 pl-3 pr-4 font-medium text-paper-50 shadow-xl shadow-forest-900/30 transition hover:bg-forest-800 active:scale-95 animate-sheet-in md:bottom-auto md:top-6"
         >
           <PinIcon />
-          Localizar
+          {reopenLabel}
         </button>
       )}
     </>

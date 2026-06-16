@@ -16,10 +16,6 @@ const secondaryButton =
   'w-full rounded-xl border border-paper-100 px-4 py-2.5 text-sm font-medium ' +
   'text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99]'
 
-function isFound(status: Status): boolean {
-  return status === 'located' || status === 'result'
-}
-
 function PinIcon() {
   return (
     <svg
@@ -106,9 +102,6 @@ function Header({ status }: { status: Status }) {
 }
 
 function PrimaryAction({ status, onUseLocation, onRetry }: LocationPanelProps) {
-  // The map itself is the focus once a location is found; no primary action.
-  if (isFound(status)) return null
-
   if (status === 'denied' || status === 'error') {
     return (
       <button type="button" className={primaryButton} onClick={onRetry}>
@@ -155,24 +148,6 @@ export function LocationPanel(props: LocationPanelProps) {
       >
         Pesquisar outro local
       </button>
-
-      {/* Orientation about the next step; drawing is out of scope here (CA13). */}
-      {isFound(props.status) && (
-        <div className="rounded-xl border border-dashed border-earth-300 bg-paper-100/50 p-3">
-          <p className="mb-2 text-sm text-ink-600">
-            Agora que você encontrou a região da propriedade, poderá delimitar o
-            perímetro do imóvel diretamente no mapa.
-          </p>
-          <button
-            type="button"
-            className={`${primaryButton} bg-earth-500 shadow-none hover:bg-earth-500`}
-            disabled
-            title="Disponível na próxima etapa"
-          >
-            Iniciar delimitação
-          </button>
-        </div>
-      )}
     </div>
   )
 }

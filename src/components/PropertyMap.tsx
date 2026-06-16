@@ -47,12 +47,17 @@ const LAYERS: Record<
 type PropertyMapProps = {
   initialCenter: LatLng
   initialZoom: number
-  /** When set, the map flies here. Changes only on programmatic recenter events. */
+  /** Pin position shown on the map. */
   marker: LatLng | null
+  /** When set, the map flies here. Changes only on programmatic recenter events. */
+  flyTo: LatLng | null
   flyToZoom: number
-  onMove: (center: LatLng, zoom: number) => void
-  expanded: boolean
-  onToggleExpand: () => void
+  onMove?: (center: LatLng, zoom: number) => void
+  /** When set, the pin becomes draggable and tapping the map repositions it. */
+  onPickLocation?: (coords: LatLng) => void
+  expanded?: boolean
+  /** When omitted, the expand control is hidden (e.g. map used as a backdrop). */
+  onToggleExpand?: () => void
 }
 
 // Flies the map to `target` whenever it changes (e.g. location found / result selected).
@@ -66,8 +71,20 @@ function FlyTo({ target, zoom }: { target: LatLng | null; zoom: number }) {
   return null
 }
 
+// Tapping the map repositions the pin (no recenter — the map stays put).
+function LocationPicker({ onPick }: { onPick: (coords: LatLng) => void }) {
+  useMapEvents({
+    click: (e) => onPick([e.latlng.lat, e.latlng.lng]),
+  })
+  return null
+}
+
 // Reports user pan/zoom back to the page so state stays in sync (CA06).
-function MoveReporter({ onMove }: { onMove: PropertyMapProps['onMove'] }) {
+function MoveReporter({
+  onMove,
+}: {
+  onMove: (center: LatLng, zoom: number) => void
+}) {
   const map = useMapEvents({
     moveend: () => {
       const c = map.getCenter()
@@ -148,9 +165,11 @@ export function PropertyMap({
   initialCenter,
   initialZoom,
   marker,
+  flyTo,
   flyToZoom,
   onMove,
-  expanded,
+  onPickLocation,
+  expanded = false,
   onToggleExpand,
 }: PropertyMapProps) {
   const [layer, setLayer] = useState<LayerId>('satellite')
@@ -174,16 +193,34 @@ export function PropertyMap({
         {/* Bottom-right keeps the zoom clear of the panel/FAB (top-left) and
             the controls (top-right). */}
         <ZoomControl position="bottomright" />
-        {marker && <Marker position={marker} />}
-        <FlyTo target={marker} zoom={flyToZoom} />
-        <MoveReporter onMove={onMove} />
+        {marker && (
+          <Marker
+            position={marker}
+            draggable={Boolean(onPickLocation)}
+            eventHandlers={
+              onPickLocation
+                ? {
+                    dragend: (e) => {
+                      const { lat, lng } = e.target.getLatLng()
+                      onPickLocation([lat, lng])
+                    },
+                  }
+                : undefined
+            }
+          />
+        )}
+        <FlyTo target={flyTo} zoom={flyToZoom} />
+        {onPickLocation && <LocationPicker onPick={onPickLocation} />}
+        {onMove && <MoveReporter onMove={onMove} />}
         <InvalidateOnResize trigger={expanded} />
       </MapContainer>
 
       {/* View controls, top-right */}
       <div className="absolute right-3 top-3 z-1000 flex items-center gap-2">
         <LayerToggle active={layer} onChange={setLayer} />
-        <ExpandButton expanded={expanded} onToggle={onToggleExpand} />
+        {onToggleExpand && (
+          <ExpandButton expanded={expanded} onToggle={onToggleExpand} />
+        )}
       </div>
     </div>
   )

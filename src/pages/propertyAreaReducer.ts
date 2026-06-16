@@ -14,6 +14,9 @@ export type State = {
   center: LatLng | null
   zoom: number
   marker: LatLng | null
+  // Programmatic recenter target. Changes only on GPS/search, so manually
+  // dragging the pin or panning never triggers a fly-to loop.
+  flyTo: LatLng | null
 }
 
 export type Action =
@@ -25,6 +28,7 @@ export type Action =
   | { type: 'CANCEL_SEARCH' }
   | { type: 'RESULT_SELECTED'; coords: LatLng }
   | { type: 'MAP_MOVED'; center: LatLng; zoom: number }
+  | { type: 'MARKER_MOVED'; coords: LatLng }
 
 // Centered on Brazil until we know where the user is.
 export const BRAZIL_CENTER: LatLng = [-14.235, -51.925]
@@ -34,7 +38,10 @@ export const initialState: State = {
   status: 'initial',
   center: BRAZIL_CENTER,
   zoom: INITIAL_ZOOM,
-  marker: null,
+  // A pin is always on the map; it starts at the country center until we know
+  // the user's location, and can be dragged/tapped/searched from there.
+  marker: BRAZIL_CENTER,
+  flyTo: null,
 }
 
 const LOCATED_ZOOM = 16
@@ -51,6 +58,7 @@ export function reducer(state: State, action: Action): State {
         center: action.coords,
         zoom: LOCATED_ZOOM,
         marker: action.coords,
+        flyTo: action.coords,
       }
 
     case 'PERMISSION_DENIED':
@@ -73,11 +81,17 @@ export function reducer(state: State, action: Action): State {
         center: action.coords,
         zoom: LOCATED_ZOOM,
         marker: action.coords,
+        flyTo: action.coords,
       }
 
     case 'MAP_MOVED':
       // The user is panning/zooming: keep the current status, just track the view.
       return { ...state, center: action.center, zoom: action.zoom }
+
+    case 'MARKER_MOVED':
+      // The user dragged the pin or tapped the map: move the pin only, without
+      // recentering (flyTo unchanged), so the map stays where they put it.
+      return { ...state, marker: action.coords }
 
     default:
       return state

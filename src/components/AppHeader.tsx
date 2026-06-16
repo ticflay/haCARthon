@@ -1,7 +1,17 @@
 import { ContourLines } from './ContourLines'
 
+type AppHeaderProps = {
+  title: string
+  eyebrow?: string
+  onBack?: () => void
+}
+
 // Simulated CAR header. No authentication, profile or access control (spec).
-export function AppHeader() {
+export function AppHeader({
+  title,
+  eyebrow = 'Cadastro Ambiental Rural',
+  onBack,
+}: AppHeaderProps) {
   return (
     <header className="relative overflow-hidden bg-forest-900 text-paper-50">
       <ContourLines className="pointer-events-none absolute inset-x-0 bottom-0 h-12 w-full text-earth-500" />
@@ -9,7 +19,9 @@ export function AppHeader() {
         <button
           type="button"
           aria-label="Voltar"
-          className="rounded-full p-2 text-paper-50 transition hover:bg-white/10 active:scale-95"
+          onClick={onBack}
+          disabled={!onBack}
+          className="rounded-full p-2 text-paper-50 transition hover:bg-white/10 active:scale-95 disabled:opacity-40 disabled:hover:bg-transparent"
         >
           <svg
             width="20"
@@ -26,10 +38,10 @@ export function AppHeader() {
         </button>
         <div className="flex flex-col leading-tight">
           <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-earth-300">
-            Cadastro Ambiental Rural
+            {eyebrow}
           </span>
           <span className="font-display text-lg font-semibold tracking-tight">
-            Área do imóvel
+            {title}
           </span>
         </div>
       </div>
