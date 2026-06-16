@@ -8,6 +8,14 @@ export type DraftLocation = {
 
 export type DelimitationMethod = 'draw' | 'walk'
 
+// The drawn boundary. Vertices are in insertion order; `closed` marks the ring
+// as closed (last → first) and `confirmed` locks it from further edits (US 07).
+export type Perimeter = {
+  vertices: LatLng[]
+  closed: boolean
+  confirmed: boolean
+}
+
 export type DelimitationDraft = {
   id: string
   status: 'in-progress'
@@ -16,6 +24,8 @@ export type DelimitationDraft = {
   location: DraftLocation | null
   // How the perimeter will be marked; null until the user chooses (US 02).
   method: DelimitationMethod | null
+  // The drawn boundary; null until the user starts drawing (US 07).
+  perimeter: Perimeter | null
 }
 
 const STORAGE_KEY = 'hacarthon-geo:delimitation-draft'
@@ -26,8 +36,12 @@ export function loadDraft(): DelimitationDraft | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as DelimitationDraft
     if (parsed.status !== 'in-progress') return null
-    // Normalize drafts saved before the method field existed.
-    return { ...parsed, method: parsed.method ?? null }
+    // Normalize drafts saved before the method/perimeter fields existed.
+    return {
+      ...parsed,
+      method: parsed.method ?? null,
+      perimeter: parsed.perimeter ?? null,
+    }
   } catch {
     return null
   }
@@ -77,6 +91,20 @@ export function updateDraftMethod(
   return updated
 }
 
+// Sets the drawn perimeter on an existing draft, bumping updatedAt.
+export function updateDraftPerimeter(
+  draft: DelimitationDraft,
+  perimeter: Perimeter | null,
+): DelimitationDraft {
+  const updated: DelimitationDraft = {
+    ...draft,
+    perimeter,
+    updatedAt: new Date().toISOString(),
+  }
+  saveDraft(updated)
+  return updated
+}
+
 // Creates a brand-new in-progress draft and persists it immediately.
 export function createDraft(location: DraftLocation | null): DelimitationDraft {
   const now = new Date().toISOString()
@@ -87,6 +115,7 @@ export function createDraft(location: DraftLocation | null): DelimitationDraft {
     updatedAt: now,
     location,
     method: null,
+    perimeter: null,
   }
   saveDraft(draft)
   return draft

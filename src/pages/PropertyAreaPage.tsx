@@ -5,7 +5,10 @@ import { PropertyMap } from '../components/PropertyMap'
 import { LocationCard } from '../components/LocationCard'
 import { PlaceSearch } from '../components/PlaceSearch'
 import { MethodChoice, type LocationPermission } from '../components/MethodChoice'
+import { PerimeterLayers } from '../components/PerimeterLayers'
+import { DrawControls } from '../components/DrawControls'
 import { useGeolocation } from '../hooks/useGeolocation'
+import { usePerimeter } from '../hooks/usePerimeter'
 import {
   BRAZIL_CENTER,
   initialState,
@@ -19,9 +22,11 @@ import {
   loadDraft,
   updateDraftLocation,
   updateDraftMethod,
+  updateDraftPerimeter,
   type DelimitationDraft,
   type DelimitationMethod,
   type DraftLocation,
+  type Perimeter,
 } from '../lib/delimitationDraft'
 
 const FLY_TO_ZOOM = 16
@@ -52,6 +57,11 @@ function makeInitialState(): State {
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString('pt-BR')
+}
+
+// Shallow-enough equality for the autosave guard (vertices are value tuples).
+function samePerimeter(a: Perimeter | null, b: Perimeter | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
 }
 
 function statusLabel(method: DelimitationMethod | null): string {
@@ -86,6 +96,21 @@ export function PropertyAreaPage() {
   // Drives the "walk" gate; kept in sync with the browser permission state.
   const [locationPermission, setLocationPermission] =
     useState<LocationPermission>('unknown')
+
+  // US 07: the editable perimeter geometry, seeded from a restored draft. The
+  // undo/redo history lives here (session only); the draft stores the result.
+  const perimeterCtl = usePerimeter(draft?.perimeter ?? null)
+  const livePerimeter = perimeterCtl.perimeter
+
+  // Autosave the perimeter on every change (offline-first). Writes straight to
+  // storage (reading the freshest draft) so it never calls setState in an
+  // effect; the in-memory draft is kept correct at the few save sites that also
+  // touch the draft (confirmLocation / selectMethod) by injecting livePerimeter.
+  useEffect(() => {
+    const stored = loadDraft()
+    if (!stored || samePerimeter(stored.perimeter, livePerimeter)) return
+    updateDraftPerimeter(stored, livePerimeter)
+  }, [livePerimeter])
 
   const { request } = useGeolocation({
     onSuccess: (coords) => {
@@ -179,7 +204,8 @@ export function PropertyAreaPage() {
   function confirmLocation() {
     setDraft((prev) =>
       prev
-        ? updateDraftLocation(prev, currentLocation)
+        ? // Inject the live perimeter so saving the location can't clobber it.
+          updateDraftLocation({ ...prev, perimeter: livePerimeter }, currentLocation)
         : createDraft(currentLocation),
     )
     setDelimitationStarted(true)
@@ -202,7 +228,12 @@ export function PropertyAreaPage() {
 
   // Step 1: pick a method, persist it and route to its flow (placeholder for now).
   function selectMethod(method: DelimitationMethod) {
-    setDraft((prev) => (prev ? updateDraftMethod(prev, method) : prev))
+    setDraft((prev) =>
+      prev
+        ? // Keep the live perimeter when persisting the method choice.
+          updateDraftMethod({ ...prev, perimeter: livePerimeter }, method)
+        : prev,
+    )
     setChoiceOpen(false)
   }
 
@@ -238,6 +269,8 @@ export function PropertyAreaPage() {
     setConfirmingDiscard(false)
     setMinimized(false)
     setChoiceOpen(false)
+    setDelimitationStarted(false)
+    perimeterCtl.reset(null)
   }
 
   const isSearching = state.status === 'searching'
@@ -250,8 +283,11 @@ export function PropertyAreaPage() {
   const showResume = resumePending && !delimitationStarted
   // In progress: either the method-choice overlay (Step 1) or the status bar.
   const showMethodChoice = delimitationStarted && choiceOpen
-  const showActiveChip = delimitationStarted && !choiceOpen
   const method = draft?.method ?? null
+  // The "draw" method has its own workspace (US 07); other methods (walk) keep
+  // the placeholder status bar for now.
+  const drawingActive = delimitationStarted && !choiceOpen && method === 'draw'
+  const showActiveChip = delimitationStarted && !choiceOpen && method !== 'draw'
 
   return (
     <div className="relative flex h-full w-full flex-col">
@@ -271,9 +307,23 @@ export function PropertyAreaPage() {
             onPickLocation={
               definingRegion && !isLocating ? handlePickLocation : undefined
             }
+            hideMarker={drawingActive}
             expanded={expanded}
             onToggleExpand={toggleExpanded}
-          />
+          >
+            {drawingActive && (
+              <PerimeterLayers
+                vertices={perimeterCtl.vertices}
+                closed={perimeterCtl.closed}
+                selectedIndex={perimeterCtl.selectedIndex}
+                editable={perimeterCtl.editable}
+                onAddVertex={perimeterCtl.addVertex}
+                onSelectVertex={perimeterCtl.select}
+                onDragStart={perimeterCtl.startDrag}
+                onDragVertex={perimeterCtl.dragVertex}
+              />
+            )}
+          </PropertyMap>
         </div>
 
         {/* Locating: cover the map and block interaction until the device
@@ -384,6 +434,17 @@ export function PropertyAreaPage() {
               </button>
             </div>
           </div>
+        )}
+
+        {/* US 07: drawing workspace (left sidebar / bottom sheet) for "draw". */}
+        {drawingActive && (
+          <DrawControls
+            ctl={perimeterCtl}
+            method={method}
+            locationCoord={state.marker ?? state.center}
+            onGoToLocation={changeLocation}
+            onGoToMethod={() => setChoiceOpen(true)}
+          />
         )}
 
         {/* Step 1: full-screen method choice over the persistent map. */}

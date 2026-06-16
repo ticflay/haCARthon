@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   MapContainer,
   TileLayer,
@@ -55,9 +55,13 @@ type PropertyMapProps = {
   onMove?: (center: LatLng, zoom: number) => void
   /** When set, the pin becomes draggable and tapping the map repositions it. */
   onPickLocation?: (coords: LatLng) => void
+  /** Hide the base location pin (e.g. while drawing the perimeter). */
+  hideMarker?: boolean
   expanded?: boolean
   /** When omitted, the expand control is hidden (e.g. map used as a backdrop). */
   onToggleExpand?: () => void
+  /** Extra Leaflet layers rendered inside the map (e.g. the perimeter). */
+  children?: ReactNode
 }
 
 // Flies the map to `target` whenever it changes (e.g. location found / result selected).
@@ -169,8 +173,10 @@ export function PropertyMap({
   flyToZoom,
   onMove,
   onPickLocation,
+  hideMarker = false,
   expanded = false,
   onToggleExpand,
+  children,
 }: PropertyMapProps) {
   const [layer, setLayer] = useState<LayerId>('satellite')
   const tiles = LAYERS[layer]
@@ -193,7 +199,7 @@ export function PropertyMap({
         {/* Bottom-right keeps the zoom clear of the panel/FAB (top-left) and
             the controls (top-right). */}
         <ZoomControl position="bottomright" />
-        {marker && (
+        {marker && !hideMarker && (
           <Marker
             position={marker}
             draggable={Boolean(onPickLocation)}
@@ -213,6 +219,7 @@ export function PropertyMap({
         {onPickLocation && <LocationPicker onPick={onPickLocation} />}
         {onMove && <MoveReporter onMove={onMove} />}
         <InvalidateOnResize trigger={expanded} />
+        {children}
       </MapContainer>
 
       {/* View controls, top-right */}
