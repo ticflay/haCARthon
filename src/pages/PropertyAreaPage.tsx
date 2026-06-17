@@ -253,7 +253,7 @@ export function PropertyAreaPage() {
   // The raw track is cleared; the result lives in `perimeter`, method = 'walk'.
   function finishWalk() {
     const route = walkCtl.path
-    if (route.length < 3) return
+    if (route.length < 2) return
     let vertices = simplifyPath(route, WALK_SIMPLIFY_TOLERANCE_M)
     // Drop a closing vertex that lands right back on the start (a walked loop),
     // so the closed ring doesn't carry a zero-length edge.
@@ -265,7 +265,13 @@ export function PropertyAreaPage() {
     ) {
       vertices = vertices.slice(0, -1)
     }
-    const perimeter: Perimeter = { vertices, closed: true, confirmed: false }
+    // A short route may yield only 2 vertices — that's an open line the editor
+    // closes once a 3rd corner is added; closed mirrors the editor's rule.
+    const perimeter: Perimeter = {
+      vertices,
+      closed: vertices.length >= 3,
+      confirmed: false,
+    }
     perimeterCtl.reset(perimeter)
     walkCtl.reset(null)
     setWalkRecording(false)

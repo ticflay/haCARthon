@@ -2,9 +2,15 @@ import { useReducer } from 'react'
 import type { LatLng } from '../pages/propertyAreaReducer'
 import type { Perimeter } from '../lib/delimitationDraft'
 
-// A single point-in-time of the editable geometry. `confirmed` is tracked
-// outside history (it's a deliberate lock, not an undoable edit).
-type Snapshot = { vertices: LatLng[]; closed: boolean }
+// The smallest ring that reads as an enclosed area; below this it's still an
+// open line being drawn. From here on the ring is treated as closed — there is
+// no manual "close" step.
+const MIN_RING = 3
+
+// A single point-in-time of the editable geometry. The ring is closed purely as
+// a function of the vertex count (>= MIN_RING), so it isn't stored. `confirmed`
+// is tracked outside history (it's a deliberate lock, not an undoable edit).
+type Snapshot = { vertices: LatLng[] }
 
 type HistoryState = {
   present: Snapshot
@@ -22,8 +28,6 @@ type PerimeterAction =
   | { type: 'DRAG_MOVE'; index: number; coords: LatLng }
   | { type: 'REMOVE'; index: number }
   | { type: 'CLEAR' }
-  | { type: 'CLOSE' }
-  | { type: 'REOPEN' }
   | { type: 'CONFIRM' }
   | { type: 'EDIT' }
   | { type: 'UNDO' }
@@ -31,13 +35,11 @@ type PerimeterAction =
   | { type: 'SELECT'; index: number }
   | { type: 'CLEAR_SELECTION' }
 
-const EMPTY_SNAPSHOT: Snapshot = { vertices: [], closed: false }
+const EMPTY_SNAPSHOT: Snapshot = { vertices: [] }
 
 function fromPerimeter(perimeter: Perimeter | null): HistoryState {
   return {
-    present: perimeter
-      ? { vertices: perimeter.vertices, closed: perimeter.closed }
-      : EMPTY_SNAPSHOT,
+    present: perimeter ? { vertices: perimeter.vertices } : EMPTY_SNAPSHOT,
     past: [],
     future: [],
     confirmed: perimeter?.confirmed ?? false,
@@ -57,22 +59,22 @@ function reducer(state: HistoryState, action: PerimeterAction): HistoryState {
     case 'RESET':
       return fromPerimeter(action.perimeter)
 
+    // Append a corner. Works at any point: once the ring reaches MIN_RING it is
+    // already (auto-)closed, and a further tap just adds a corner on the closing
+    // edge — the ring stays closed.
     case 'ADD': {
-      if (state.confirmed || state.present.closed) return state
+      if (state.confirmed) return state
       return {
         ...state,
         ...commit(state),
-        present: {
-          vertices: [...state.present.vertices, action.coords],
-          closed: false,
-        },
+        present: { vertices: [...state.present.vertices, action.coords] },
         selectedIndex: null,
       }
     }
 
-    // Insert a vertex between two existing ones (splitting an edge). Unlike ADD
-    // this works on a closed ring too; the new vertex is selected so it can be
-    // dragged into place right after the tap.
+    // Insert a vertex between two existing ones (splitting an edge) — this is how
+    // dragging a midpoint handle promotes it to a real corner. It is not selected
+    // automatically; the user selects it later if they want to act on it.
     case 'INSERT': {
       if (state.confirmed) return state
       const vertices = [...state.present.vertices]
@@ -80,8 +82,8 @@ function reducer(state: HistoryState, action: PerimeterAction): HistoryState {
       return {
         ...state,
         ...commit(state),
-        present: { ...state.present, vertices },
-        selectedIndex: action.index,
+        present: { vertices },
+        selectedIndex: null,
       }
     }
 
@@ -96,7 +98,7 @@ function reducer(state: HistoryState, action: PerimeterAction): HistoryState {
       const vertices = state.present.vertices.map((v, i) =>
         i === action.index ? action.coords : v,
       )
-      return { ...state, present: { ...state.present, vertices } }
+      return { ...state, present: { vertices } }
     }
 
     case 'REMOVE': {
@@ -107,7 +109,7 @@ function reducer(state: HistoryState, action: PerimeterAction): HistoryState {
       return {
         ...state,
         ...commit(state),
-        present: { vertices, closed: vertices.length >= 3 && state.present.closed },
+        present: { vertices },
         selectedIndex: null,
       }
     }
@@ -123,27 +125,8 @@ function reducer(state: HistoryState, action: PerimeterAction): HistoryState {
         selectedIndex: null,
       }
 
-    case 'CLOSE':
-      if (state.confirmed || state.present.closed || state.present.vertices.length < 3)
-        return state
-      return {
-        ...state,
-        ...commit(state),
-        present: { ...state.present, closed: true },
-        selectedIndex: null,
-      }
-
-    case 'REOPEN':
-      if (state.confirmed || !state.present.closed) return state
-      return {
-        ...state,
-        ...commit(state),
-        present: { ...state.present, closed: false },
-        selectedIndex: null,
-      }
-
     case 'CONFIRM':
-      if (!state.present.closed) return state
+      if (state.present.vertices.length < MIN_RING) return state
       return { ...state, confirmed: true, selectedIndex: null }
 
     case 'EDIT':
@@ -151,7 +134,7 @@ function reducer(state: HistoryState, action: PerimeterAction): HistoryState {
 
     case 'UNDO': {
       if (state.confirmed || state.past.length === 0) return state
-      const previous = state.past[state.past.length - 1]
+      const previous = state.past.at(-1)!
       return {
         ...state,
         present: previous,
@@ -194,7 +177,9 @@ export function usePerimeter(initial: Perimeter | null) {
   const [state, dispatch] = useReducer(reducer, initial, fromPerimeter)
 
   const { present, confirmed, selectedIndex } = state
-  const { vertices, closed } = present
+  const { vertices } = present
+  // The ring is closed as soon as it encloses an area — no manual close step.
+  const closed = vertices.length >= MIN_RING
 
   // The value to persist: null while there's nothing drawn yet.
   const perimeter: Perimeter | null =
@@ -206,7 +191,7 @@ export function usePerimeter(initial: Perimeter | null) {
     confirmed,
     selectedIndex,
     perimeter,
-    canClose: !closed && vertices.length >= 3,
+    canConfirm: !confirmed && closed,
     canUndo: !confirmed && state.past.length > 0,
     canRedo: !confirmed && state.future.length > 0,
     editable: !confirmed,
@@ -219,8 +204,6 @@ export function usePerimeter(initial: Perimeter | null) {
       dispatch({ type: 'DRAG_MOVE', index, coords }),
     removeVertex: (index: number) => dispatch({ type: 'REMOVE', index }),
     clear: () => dispatch({ type: 'CLEAR' }),
-    closeRing: () => dispatch({ type: 'CLOSE' }),
-    reopenRing: () => dispatch({ type: 'REOPEN' }),
     confirm: () => dispatch({ type: 'CONFIRM' }),
     edit: () => dispatch({ type: 'EDIT' }),
     undo: () => dispatch({ type: 'UNDO' }),

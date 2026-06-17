@@ -38,23 +38,23 @@ function vertexIcon(selected: boolean): L.DivIcon {
 }
 
 // A small pill near the segment midpoint (non-interactive). Nudged up so it
-// clears the "+" insert handle that sits at the exact midpoint.
+// clears the ghost midpoint handle that sits at the exact midpoint.
 function edgeLabelIcon(text: string): L.DivIcon {
   return L.divIcon({
     className: '',
-    html: `<span style="transform:translate(-50%,calc(-50% - 24px))" class="inline-block whitespace-nowrap rounded-full bg-forest-900/85 px-1.5 py-0.5 text-[10px] font-medium text-paper-50 shadow">${text}</span>`,
+    html: `<span style="transform:translate(-50%,calc(-50% - 22px))" class="inline-block whitespace-nowrap rounded-full bg-forest-900/85 px-1.5 py-0.5 text-[10px] font-medium text-paper-50 shadow">${text}</span>`,
     iconSize: [0, 0],
     iconAnchor: [0, 0],
   })
 }
 
-// The "+" handle shown at each edge midpoint: tap to insert a vertex there.
-// Smaller/lighter than a real vertex so it reads as a secondary affordance,
-// but with a 40px hit area for the finger.
+// The ghost handle at each edge midpoint: a small, faint dot (smaller than a
+// real vertex so it reads as secondary). Dragging it promotes it into a real
+// corner; a 40px transparent hit area keeps it finger-friendly.
 function midpointIcon(): L.DivIcon {
   return L.divIcon({
     className: '',
-    html: `<span class="flex h-10 w-10 items-center justify-center"><span class="flex h-5 w-5 items-center justify-center rounded-full border-2 border-dashed border-forest-700 bg-paper-50/85 text-forest-700 shadow"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span></span>`,
+    html: `<span class="flex h-10 w-10 cursor-grab items-center justify-center active:cursor-grabbing"><span class="block h-2.5 w-2.5 rounded-full border border-white/80 bg-forest-700/60 shadow"></span></span>`,
     iconSize: [40, 40],
     iconAnchor: [20, 20],
   })
@@ -114,7 +114,9 @@ export function PerimeterLayers({
   onDragStart,
   onDragVertex,
 }: PerimeterLayersProps) {
-  const canAdd = editable && !closed
+  // The ring auto-closes at 3 points, but tapping the map keeps adding corners
+  // (on the closing edge) — so adding stays available the whole time editing.
+  const canAdd = editable
   // Refs to the Leaflet layers so a drag can update them imperatively, without
   // a React re-render (a re-render would reset `positions` and fight Leaflet).
   const shapeRef = useRef<L.Polyline | L.Polygon | null>(null)
@@ -122,7 +124,7 @@ export function PerimeterLayers({
   const edgeRefs = useRef<(L.Marker | null)[]>([])
   const insertRefs = useRef<(L.Marker | null)[]>([])
 
-  // Live-update the shape (and its casing), edge labels and the "+" insert
+  // Live-update the shape (and its casing), edge labels and the midpoint
   // handles as a vertex is dragged, so everything tracks the outline before
   // dropping. State is committed on dragend.
   function previewDrag(index: number, coords: LatLng) {
@@ -140,6 +142,17 @@ export function PerimeterLayers({
     })
   }
 
+  // Live-update the shape while a ghost midpoint is dragged: splice the dragged
+  // position into the ring at `insertAt` so the outline shows the new corner
+  // forming. State is committed (a single INSERT) on dragend, which re-renders
+  // the real vertex and the fresh midpoints on either side.
+  function previewInsert(insertAt: number, coords: LatLng) {
+    const next = [...vertices]
+    next.splice(insertAt, 0, coords)
+    shapeRef.current?.setLatLngs(next)
+    casingRef.current?.setLatLngs(next)
+  }
+
   return (
     <>
       {canAdd && <AddOnClick onAdd={onAddVertex} />}
@@ -148,7 +161,7 @@ export function PerimeterLayers({
           is drawn twice — a wider dark casing underneath, the ocre line on top —
           for contrast on any background. Non-interactive so map taps still reach
           AddOnClick (and the insert/vertex handles). */}
-      {closed && vertices.length >= 3 ? (
+      {vertices.length >= 3 ? (
         <>
           <Polygon
             ref={(l) => {
@@ -204,8 +217,9 @@ export function PerimeterLayers({
         />
       ))}
 
-      {/* Insert handles: a "+" at each edge midpoint. Tapping splits that edge
-          with a new vertex (selected, so it can be dragged into place). */}
+      {/* Ghost midpoint handles: a faint dot at each edge midpoint. Dragging one
+          splits that edge into a real corner (committed once, on release), and
+          new midpoints appear on either side. */}
       {editable &&
         insertableEdges(vertices, closed).map((edge, i) => (
           <Marker
@@ -215,15 +229,26 @@ export function PerimeterLayers({
             }}
             position={edge.mid}
             icon={midpointIcon()}
+            draggable
             keyboard={false}
             eventHandlers={{
-              click: () => onInsertVertex(edge.insertAt, edge.mid),
+              drag: (e) => {
+                const { lat, lng } = (e.target as L.Marker).getLatLng()
+                previewInsert(edge.insertAt, [lat, lng])
+              },
+              dragend: (e) => {
+                const { lat, lng } = (e.target as L.Marker).getLatLng()
+                onInsertVertex(edge.insertAt, [lat, lng])
+              },
             }}
           />
         ))}
 
-      {/* Vertex handles: draggable to move, tap to select. */}
-      {vertices.map((vertex, i) => (
+      {/* Vertex handles: draggable to move, tap to select. Hidden once the
+          perimeter is confirmed, so the boundary reads as finalized — just the
+          outline. They return when the user taps "Editar limite". */}
+      {editable &&
+        vertices.map((vertex, i) => (
         <Marker
           key={`vertex-${i}`}
           position={vertex}

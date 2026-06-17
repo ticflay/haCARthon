@@ -22,21 +22,17 @@ type DrawControlsProps = {
   onContinueWalk: () => void
 }
 
-function title(ctl: UsePerimeter): string {
-  if (ctl.confirmed) return 'Limite confirmado'
-  if (ctl.closed) return 'Perímetro fechado'
-  if (ctl.vertices.length === 0) return 'Desenhe o limite'
-  return 'Desenhando o limite'
-}
+// Static heading for the editor — it no longer changes per state; only the
+// instruction below reflects what to do next.
+const EDITOR_TITLE = 'Limite do imóvel'
 
 function instruction(ctl: UsePerimeter): string {
-  if (ctl.confirmed) return 'Limite salvo. Você pode editar se precisar ajustar.'
-  if (ctl.closed) return 'Revise os pontos e confirme, ou reabra para editar.'
+  // Confirmed: no instruction — the boundary is done.
+  if (ctl.confirmed) return ''
   if (ctl.vertices.length === 0)
-    return 'Toque no mapa para marcar o primeiro canto do terreno.'
-  if (ctl.vertices.length < 3)
-    return 'Toque para adicionar cantos. Arraste um ponto para ajustar.'
-  return 'Continue tocando para adicionar cantos ou feche o perímetro.'
+    return 'Toque no mapa para adicionar o primeiro ponto.'
+  if (!ctl.closed) return 'Toque no mapa para adicionar um novo ponto.'
+  return 'Toque no mapa para adicionar. Arraste um ponto para reposicioná-lo. Os marcadores menores entre eles viram novos pontos ao serem arrastados.'
 }
 
 function formatCoord([lat, lng]: LatLng): string {
@@ -186,7 +182,7 @@ function CompactBar({ ctl }: { ctl: UsePerimeter }) {
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <p className="truncate font-display text-sm font-semibold text-forest-900">
-            {title(ctl)}
+            {EDITOR_TITLE}
           </p>
           <p className="truncate text-[11px] text-ink-600">{areaSummary(ctl)}</p>
         </div>
@@ -200,21 +196,8 @@ function CompactBar({ ctl }: { ctl: UsePerimeter }) {
             </IconButton>
           </>
         )}
-        {ctl.canClose && (
-          <CompactPrimary onClick={ctl.closeRing}>Fechar área</CompactPrimary>
-        )}
-        {ctl.closed && !ctl.confirmed && (
-          <>
-            <button
-              type="button"
-              onClick={ctl.reopenRing}
-              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99]"
-            >
-              <ReopenIcon />
-              Reabrir
-            </button>
-            <CompactPrimary onClick={ctl.confirm}>Confirmar</CompactPrimary>
-          </>
+        {ctl.canConfirm && (
+          <CompactPrimary onClick={ctl.confirm}>Confirmar</CompactPrimary>
         )}
         {ctl.confirmed && (
           <CompactPrimary onClick={ctl.edit}>Editar</CompactPrimary>
@@ -312,7 +295,7 @@ function StepItem({
       </button>
       {open && (
         <div className="border-t border-paper-100 px-3 py-2">
-          <p className="text-[13px] text-ink-600">{summary}</p>
+          {summary && <p className="text-[13px] text-ink-600">{summary}</p>}
           {done && onReturn && (
             <button
               type="button"
@@ -489,40 +472,35 @@ function Actions({
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Section 1 — the main action: close → confirm, always present, only
-          enabling/disabling as the ring closes. */}
+      {/* Section 1 — the main action: confirm, enabled once the area closes
+          (3+ points). The ring closes on its own, so there's no "close" step. */}
       {editable && (
-        <div className="flex flex-col gap-2">
-          <PrimaryButton onClick={ctl.closeRing} disabled={!ctl.canClose}>
-            Fechar perímetro
-          </PrimaryButton>
-          <PrimaryButton onClick={ctl.confirm} disabled={!ctl.closed}>
-            Confirmar perímetro
-          </PrimaryButton>
-        </div>
+        <PrimaryButton onClick={ctl.confirm} disabled={!ctl.canConfirm}>
+          Confirmar perímetro
+        </PrimaryButton>
       )}
 
       {ctl.confirmed && (
         <SecondaryButton onClick={ctl.edit}>Editar limite</SecondaryButton>
       )}
 
-      {/* Section 2 — editing tools: undo/redo + reopen, on one row. */}
+      {/* Section 2 — editing tools: undo / redo as two equal-width labeled
+          buttons that fill the row (icons point outward to hint direction). */}
       {editable && (
         <div className="flex gap-2 border-t border-paper-100 pt-3">
-          <IconButton onClick={ctl.undo} disabled={!ctl.canUndo} label="Desfazer">
-            <UndoIcon />
-          </IconButton>
-          <IconButton onClick={ctl.redo} disabled={!ctl.canRedo} label="Refazer">
-            <RedoIcon />
-          </IconButton>
-          <button
-            type="button"
-            onClick={ctl.reopenRing}
-            disabled={!ctl.closed}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:active:scale-100"
-          >
-            Reabrir para editar
-          </button>
+          <HistoryButton
+            onClick={ctl.undo}
+            disabled={!ctl.canUndo}
+            label="Desfazer"
+            icon={<UndoIcon />}
+          />
+          <HistoryButton
+            onClick={ctl.redo}
+            disabled={!ctl.canRedo}
+            label="Refazer"
+            icon={<RedoIcon />}
+            iconRight
+          />
         </div>
       )}
 
@@ -707,6 +685,36 @@ function SecondaryButton({
 }
 
 
+// A full-width labeled history action (undo/redo) for the sidebar toolbar. The
+// icon sits on the outer edge (left for undo, right for redo) to echo the
+// direction of the action.
+function HistoryButton({
+  onClick,
+  disabled,
+  label,
+  icon,
+  iconRight = false,
+}: {
+  onClick: () => void
+  disabled: boolean
+  label: string
+  icon: ReactNode
+  iconRight?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2.5 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:active:scale-100"
+    >
+      {!iconRight && icon}
+      {label}
+      {iconRight && icon}
+    </button>
+  )
+}
+
 function IconButton({
   onClick,
   disabled,
@@ -745,15 +753,6 @@ function RedoIcon() {
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m15 14 5-5-5-5" />
       <path d="M20 9H9a5 5 0 0 0 0 10h1" />
-    </svg>
-  )
-}
-
-function ReopenIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3" y="11" width="18" height="11" rx="2" />
-      <path d="M7 11V7a5 5 0 0 1 9.9-1" />
     </svg>
   )
 }

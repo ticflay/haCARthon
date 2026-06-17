@@ -231,13 +231,15 @@ function WalkPanel({
       {ctl.noSignal ? (
         <NoSignalBanner />
       ) : (
-        lowAccuracy && <LowAccuracyBanner accuracy={ctl.lastAccuracy ?? 0} />
+        // Only once recording has begun — no point warning about precision
+        // before the user has started caminhando.
+        !idle && lowAccuracy && <LowAccuracyBanner accuracy={ctl.lastAccuracy ?? 0} />
       )}
 
       <p className="text-[13px] text-ink-600">
         {idle
-          ? 'Toque em iniciar e percorra a divisa do imóvel com o celular na mão. O trajeto inteiro é gravado enquanto você caminha.'
-          : 'Continue caminhando até fechar a volta e finalize. Os pontos do perímetro são definidos a partir do trajeto. Recomendamos manter a tela aberta para maior precisão.'}
+          ? 'Toque em "Iniciar caminhada" e percorra a divisa do imóvel com o celular em mãos. Todo o trajeto é gravado enquanto você caminha.'
+          : 'Continue caminhando até dar a volta completa e toque em "Finalizar". Mantenha a tela ligada para maior precisão.'}
       </p>
 
       {!idle && <Metrics ctl={ctl} />}
@@ -323,7 +325,7 @@ function WalkActions({
     )
   }
 
-  const finishHint = !ctl.canFinish ? 'Marque ao menos 3 pontos' : undefined
+  const finishHint = !ctl.canFinish ? 'Caminhe um pouco para registrar o trajeto' : undefined
 
   return (
     <div className={compact ? 'flex shrink-0 items-center gap-2' : 'flex flex-col gap-2'}>
@@ -398,7 +400,8 @@ function LowAccuracyBanner({ accuracy }: { accuracy: number }) {
       <span className="mt-0.5 shrink-0"><InfoIcon /></span>
       <span>
         <strong className="font-semibold">Precisão do GPS baixa (±{Math.round(accuracy)} m).</strong>{' '}
-        Pode continuar gravando — depois é só ajustar os pontos no mapa.
+        A gravação pode continuar normalmente; os pontos poderão ser ajustados
+        no mapa posteriormente.
       </span>
     </div>
   )

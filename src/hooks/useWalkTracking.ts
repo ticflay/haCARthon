@@ -202,8 +202,10 @@ export function useWalkTracking(initial: WalkTrack | null, active: boolean) {
     lastAccuracy,
     noSignal,
     distanceMeters: perimeterMeters(path, false),
-    // Enough of a route to simplify into a polygon (at least a triangle).
-    canFinish: path.length >= 3,
+    // Any real displacement is enough to finish: two distinct points (fixes
+    // within MIN_STEP_M are filtered, so 2 points means the user actually
+    // moved). The route flows into the editor, where it's refined into a ring.
+    canFinish: path.length >= 2,
     start: () => dispatch({ type: 'START' }),
     pause: () => dispatch({ type: 'PAUSE' }),
     resume: () => dispatch({ type: 'RESUME' }),
