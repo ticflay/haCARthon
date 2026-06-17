@@ -82,6 +82,30 @@ function pointToSegmentMeters(p: LatLng, a: LatLng, b: LatLng): number {
   return Math.hypot(px - t * bx, py - t * by)
 }
 
+// The array index at which to splice a new vertex so it lands on the edge
+// nearest to `point` — i.e. between its two closest consecutive vertices. The
+// closing edge (last → first) is considered when `closed`. Falls back to
+// appending (index = length) when there aren't yet two vertices to form an edge.
+export function nearestInsertIndex(
+  vertices: LatLng[],
+  point: LatLng,
+  closed: boolean,
+): number {
+  const n = vertices.length
+  if (n < 2) return n
+  const edgeCount = closed ? n : n - 1
+  let best = Infinity
+  let insertAt = n
+  for (let i = 0; i < edgeCount; i++) {
+    const d = pointToSegmentMeters(point, vertices[i], vertices[(i + 1) % n])
+    if (d < best) {
+      best = d
+      insertAt = i + 1
+    }
+  }
+  return insertAt
+}
+
 // Ramer–Douglas–Peucker: drops points that lie within `toleranceMeters` of the
 // line between the kept neighbours. Endpoints are always kept.
 function rdp(points: LatLng[], toleranceMeters: number): LatLng[] {

@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { Polygon, Polyline, Marker, useMapEvents } from 'react-leaflet'
 import L from 'leaflet'
 import type { LatLng } from '../pages/propertyAreaReducer'
-import { edgeLengths, formatLength, midpoint } from '../lib/geometry'
+import { edgeLengths, formatLength, midpoint, nearestInsertIndex } from '../lib/geometry'
 
 // Leaflet path layers take color values, not Tailwind classes. These mirror the
 // palette tokens from src/index.css. The boundary is drawn in white (paper-50)
@@ -142,6 +142,18 @@ export function PerimeterLayers({
     })
   }
 
+  // Tapping the map adds a corner. While still an open line (< 3 points) it's
+  // appended in drawing order; once the ring is closed the new point is spliced
+  // into the edge nearest the tap, so it lands between its closest neighbours
+  // instead of dangling off the last vertex.
+  function handleMapClick(coords: LatLng) {
+    if (closed) {
+      onInsertVertex(nearestInsertIndex(vertices, coords, closed), coords)
+    } else {
+      onAddVertex(coords)
+    }
+  }
+
   // Live-update the shape while a ghost midpoint is dragged: splice the dragged
   // position into the ring at `insertAt` so the outline shows the new corner
   // forming. State is committed (a single INSERT) on dragend, which re-renders
@@ -155,7 +167,7 @@ export function PerimeterLayers({
 
   return (
     <>
-      {canAdd && <AddOnClick onAdd={onAddVertex} />}
+      {canAdd && <AddOnClick onAdd={handleMapClick} />}
 
       {/* Shape: filled polygon once closed, open polyline while drawing. Each
           is drawn twice — a wider dark casing underneath, the ocre line on top —

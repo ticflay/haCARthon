@@ -46,6 +46,16 @@ body {
   color: var(--color-ink-900);
 }
 
+/* Tailwind v4's Preflight resets buttons to `cursor: default`. Restore the
+   pointer for every enabled clickable (native buttons + role="button"); a
+   disabled element keeps whatever cursor its `disabled:` utilities set. */
+@layer base {
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
 /* Soften Leaflet's default chrome to match the palette */
 .leaflet-container {
   font-family: var(--font-sans);
