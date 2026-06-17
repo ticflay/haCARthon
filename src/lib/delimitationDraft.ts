@@ -16,6 +16,16 @@ export type Perimeter = {
   confirmed: boolean
 }
 
+// The in-progress walking track (US 08). Holds the raw recorded points and the
+// recording state, so a refresh mid-walk doesn't lose progress. It is cleared
+// (set to null) on finish, when the points are converted into `perimeter`.
+export type WalkStatus = 'recording' | 'paused' | 'finished'
+
+export type WalkTrack = {
+  points: LatLng[]
+  status: WalkStatus
+}
+
 export type DelimitationDraft = {
   id: string
   status: 'in-progress'
@@ -26,6 +36,8 @@ export type DelimitationDraft = {
   method: DelimitationMethod | null
   // The drawn boundary; null until the user starts drawing (US 07).
   perimeter: Perimeter | null
+  // The walking track in progress; null unless a walk is underway (US 08).
+  walkTrack: WalkTrack | null
 }
 
 const STORAGE_KEY = 'hacarthon-geo:delimitation-draft'
@@ -36,11 +48,12 @@ export function loadDraft(): DelimitationDraft | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as DelimitationDraft
     if (parsed.status !== 'in-progress') return null
-    // Normalize drafts saved before the method/perimeter fields existed.
+    // Normalize drafts saved before the method/perimeter/walkTrack fields existed.
     return {
       ...parsed,
       method: parsed.method ?? null,
       perimeter: parsed.perimeter ?? null,
+      walkTrack: parsed.walkTrack ?? null,
     }
   } catch {
     return null
@@ -105,6 +118,20 @@ export function updateDraftPerimeter(
   return updated
 }
 
+// Sets the in-progress walking track on an existing draft, bumping updatedAt.
+export function updateDraftWalkTrack(
+  draft: DelimitationDraft,
+  walkTrack: WalkTrack | null,
+): DelimitationDraft {
+  const updated: DelimitationDraft = {
+    ...draft,
+    walkTrack,
+    updatedAt: new Date().toISOString(),
+  }
+  saveDraft(updated)
+  return updated
+}
+
 // Creates a brand-new in-progress draft and persists it immediately.
 export function createDraft(location: DraftLocation | null): DelimitationDraft {
   const now = new Date().toISOString()
@@ -116,6 +143,7 @@ export function createDraft(location: DraftLocation | null): DelimitationDraft {
     location,
     method: null,
     perimeter: null,
+    walkTrack: null,
   }
   saveDraft(draft)
   return draft

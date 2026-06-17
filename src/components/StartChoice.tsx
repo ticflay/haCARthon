@@ -3,7 +3,7 @@ import type { DelimitationMethod } from '../lib/delimitationDraft'
 
 export type LocationPermission = 'granted' | 'prompt' | 'denied' | 'unknown'
 
-type MethodChoiceProps = {
+type StartChoiceProps = {
   permission: LocationPermission
   onSelect: (method: DelimitationMethod) => void
   onRequestPermission: () => void
@@ -11,31 +11,33 @@ type MethodChoiceProps = {
 }
 
 /**
- * Step 1 of delimitation: a full-screen overlay (over the persistent map) where
- * the user picks how to mark the boundary — draw on the map or walk it. Each
- * option explains itself in plain language, with a sketch and an expandable
- * "learn more". Walking requires the location permission.
+ * The entry door to "Definir limites": a full-screen overlay (over the
+ * persistent map) where the user picks how to *start* the boundary — draw on
+ * the map or walk it. It is shown once; after choosing, everything happens in
+ * the single boundary screen (manual editing is always available, and walking
+ * is an action there), so there is no "method" to switch back to. Walking asks
+ * for the location permission just-in-time here.
  */
-export function MethodChoice({
+export function StartChoice({
   permission,
   onSelect,
   onRequestPermission,
   onBack,
-}: MethodChoiceProps) {
+}: StartChoiceProps) {
   const walkEnabled = permission === 'granted'
 
   return (
     <div className="pointer-events-auto absolute inset-0 z-1100 flex items-center justify-center bg-forest-900/40 p-4 backdrop-blur-[1px]">
       <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-y-auto rounded-2xl bg-paper-50 p-4 shadow-2xl shadow-forest-900/30 md:p-5">
         <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-moss-500 md:text-[11px]">
-          Etapa 1 · Delimitação do imóvel
+          Definir limites do imóvel
         </span>
         <h2 className="mt-1 font-display text-lg font-semibold text-forest-900 md:text-2xl">
-          Como você quer marcar o limite?
+          Como você quer começar?
         </h2>
         <p className="mt-1 text-[13px] text-ink-600 md:mt-2 md:text-sm">
-          Escolha a forma que combina com a sua situação no campo. Você pode
-          trocar depois.
+          Escolha por onde começar. Depois você ajusta os pontos no mapa do
+          mesmo jeito — e pode caminhar quando quiser.
         </p>
 
         <div className="mt-3 grid grid-cols-1 gap-2 md:mt-5 md:grid-cols-2 md:gap-3">
@@ -165,7 +167,7 @@ function MethodOption({
         disabled={!enabled}
         className="mt-3 w-full rounded-xl bg-forest-700 px-4 py-2.5 text-sm font-medium text-paper-50 shadow-sm shadow-forest-900/20 transition hover:bg-forest-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 md:mt-auto md:py-3 md:text-base"
       >
-        Usar esta forma
+        Começar assim
       </button>
     </div>
   )

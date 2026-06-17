@@ -4,11 +4,14 @@ import { StepProgress } from '../components/StepProgress'
 import { PropertyMap } from '../components/PropertyMap'
 import { LocationCard } from '../components/LocationCard'
 import { PlaceSearch } from '../components/PlaceSearch'
-import { MethodChoice, type LocationPermission } from '../components/MethodChoice'
+import { StartChoice, type LocationPermission } from '../components/StartChoice'
 import { PerimeterLayers } from '../components/PerimeterLayers'
 import { DrawControls } from '../components/DrawControls'
+import { WalkControls } from '../components/WalkControls'
+import { WalkTrackLayer } from '../components/WalkTrackLayer'
 import { useGeolocation } from '../hooks/useGeolocation'
 import { usePerimeter } from '../hooks/usePerimeter'
+import { useWalkTracking } from '../hooks/useWalkTracking'
 import {
   BRAZIL_CENTER,
   initialState,
@@ -16,6 +19,7 @@ import {
   type LatLng,
   type State,
 } from './propertyAreaReducer'
+import { haversineMeters, simplifyPath } from '../lib/geometry'
 import {
   clearDraft,
   createDraft,
@@ -23,13 +27,20 @@ import {
   updateDraftLocation,
   updateDraftMethod,
   updateDraftPerimeter,
+  updateDraftWalkTrack,
   type DelimitationDraft,
   type DelimitationMethod,
   type DraftLocation,
   type Perimeter,
+  type WalkTrack,
 } from '../lib/delimitationDraft'
 
 const FLY_TO_ZOOM = 16
+
+// Douglas–Peucker tolerance (meters) used to turn a walked route into perimeter
+// vertices: small enough to keep real corners, large enough to smooth GPS wobble
+// and avoid hundreds of vertices. The editor lets the user refine afterwards.
+const WALK_SIMPLIFY_TOLERANCE_M = 5
 
 const primaryButton =
   'w-full rounded-xl bg-forest-700 px-4 py-3 font-medium text-paper-50 shadow-sm ' +
@@ -64,17 +75,9 @@ function samePerimeter(a: Perimeter | null, b: Perimeter | null): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-function statusLabel(method: DelimitationMethod | null): string {
-  if (method === 'draw') return 'Desenho no mapa · em breve'
-  if (method === 'walk') return 'Caminhada pelo limite · em breve'
-  return 'Delimitação em andamento · salvo'
-}
-
-// With two methods, the bar offers the other one directly (no modal).
-function switchActionLabel(method: DelimitationMethod | null): string {
-  if (method === 'draw') return 'Caminhar pelo limite'
-  if (method === 'walk') return 'Desenhar no mapa'
-  return 'Marcar limite'
+// Same value-equality guard for the walk-track autosave (points are tuples).
+function sameTrack(a: WalkTrack | null, b: WalkTrack | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
 }
 
 export function PropertyAreaPage() {
@@ -86,31 +89,56 @@ export function PropertyAreaPage() {
   // A saved draft was restored on load: ask to resume before doing anything.
   const [resumePending, setResumePending] = useState(() => Boolean(loadDraft()))
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
-  // Switching the marking method is one tap on the bar — confirm it first.
-  const [confirmingSwitch, setConfirmingSwitch] = useState(false)
   // Mobile only: once the user's position is found, the card collapses to a
   // compact bar (select / modify); "modify" reopens the full card.
   const [minimized, setMinimized] = useState(false)
-  // Step 1 of delimitation: the method-choice overlay is open.
-  const [choiceOpen, setChoiceOpen] = useState(false)
+  // Whether the user has answered the entry door ("Como começar?"). True once a
+  // start is picked, or on resume when the draft already has work. Seeded from
+  // the draft so a reload restores straight into the boundary screen.
+  const [startChosen, setStartChosen] = useState(() => {
+    const d = loadDraft()
+    return Boolean(d?.method || d?.perimeter || d?.walkTrack)
+  })
+  // Whether the boundary screen is in the walk sub-mode (vs the editor).
+  const [walkRecording, setWalkRecording] = useState(() =>
+    Boolean(loadDraft()?.walkTrack),
+  )
   // Drives the "walk" gate; kept in sync with the browser permission state.
   const [locationPermission, setLocationPermission] =
     useState<LocationPermission>('unknown')
+
+  // The walk screen is on-stage: its GPS watch should run (live position preview)
+  // even before recording starts.
+  const walkScreenActive = delimitationStarted && startChosen && walkRecording
 
   // US 07: the editable perimeter geometry, seeded from a restored draft. The
   // undo/redo history lives here (session only); the draft stores the result.
   const perimeterCtl = usePerimeter(draft?.perimeter ?? null)
   const livePerimeter = perimeterCtl.perimeter
 
+  // US 08: the live walking track, seeded from a restored draft (comes back
+  // paused — recording never resumes on its own). The watch runs while the walk
+  // screen is active so the live position shows before "Iniciar".
+  const walkCtl = useWalkTracking(draft?.walkTrack ?? null, walkScreenActive)
+  const liveTrack = walkCtl.track
+
   // Autosave the perimeter on every change (offline-first). Writes straight to
   // storage (reading the freshest draft) so it never calls setState in an
   // effect; the in-memory draft is kept correct at the few save sites that also
-  // touch the draft (confirmLocation / selectMethod) by injecting livePerimeter.
+  // touch the draft (confirmLocation / selectStart) by injecting livePerimeter.
   useEffect(() => {
     const stored = loadDraft()
     if (!stored || samePerimeter(stored.perimeter, livePerimeter)) return
     updateDraftPerimeter(stored, livePerimeter)
   }, [livePerimeter])
+
+  // Autosave the walking track on every recorded point (offline-first), same
+  // store-direct pattern as the perimeter so it never setStates in an effect.
+  useEffect(() => {
+    const stored = loadDraft()
+    if (!stored || sameTrack(stored.walkTrack, liveTrack)) return
+    updateDraftWalkTrack(stored, liveTrack)
+  }, [liveTrack])
 
   const { request } = useGeolocation({
     onSuccess: (coords) => {
@@ -199,8 +227,9 @@ export function PropertyAreaPage() {
     marker: state.marker,
   }
 
-  // Confirming the region starts delimitation and opens the method choice
-  // (Step 1). Reuses the existing draft instead of creating a duplicate.
+  // Confirming the region enters delimitation. The entry door ("Como começar?")
+  // shows only when nothing has been chosen/captured yet (derived from
+  // startChosen), so returning here and re-confirming never re-asks.
   function confirmLocation() {
     setDraft((prev) =>
       prev
@@ -209,55 +238,99 @@ export function PropertyAreaPage() {
         : createDraft(currentLocation),
     )
     setDelimitationStarted(true)
-    setChoiceOpen(true)
   }
 
-  // From the in-progress step, go back to adjust the region (pin stays put).
+  // From the boundary screen, go back to adjust the region (pin stays put).
+  // Pause any live walk first — recording must not continue off-screen.
   function changeLocation() {
+    walkCtl.pause()
     setMinimized(false)
-    setChoiceOpen(false)
     setDelimitationStarted(false)
+  }
+
+  // Finish the walk: the full recorded route is simplified into a closed,
+  // unconfirmed perimeter that flows into the editor — "revise e ajuste depois".
+  // The raw track is cleared; the result lives in `perimeter`, method = 'walk'.
+  function finishWalk() {
+    const route = walkCtl.path
+    if (route.length < 3) return
+    let vertices = simplifyPath(route, WALK_SIMPLIFY_TOLERANCE_M)
+    // Drop a closing vertex that lands right back on the start (a walked loop),
+    // so the closed ring doesn't carry a zero-length edge.
+    const last = vertices.at(-1)
+    if (
+      vertices.length > 3 &&
+      last &&
+      haversineMeters(vertices[0], last) < WALK_SIMPLIFY_TOLERANCE_M
+    ) {
+      vertices = vertices.slice(0, -1)
+    }
+    const perimeter: Perimeter = { vertices, closed: true, confirmed: false }
+    perimeterCtl.reset(perimeter)
+    walkCtl.reset(null)
+    setWalkRecording(false)
+    setDraft((prev) =>
+      prev
+        ? updateDraftWalkTrack({ ...prev, perimeter, method: 'walk' }, null)
+        : prev,
+    )
+  }
+
+  // Discard the recorded path and start the walk over from zero (stays in the
+  // walk sub-mode, back to the "Iniciar" screen).
+  function discardWalk() {
+    walkCtl.reset(null)
+    setDraft((prev) => (prev ? updateDraftWalkTrack(prev, null) : prev))
+  }
+
+  // Leave the walk sub-mode for the editor (offered from the idle walk screen,
+  // so there are no recorded points to lose). Clears the empty track.
+  function exitWalkToEditor() {
+    walkCtl.reset(null)
+    setWalkRecording(false)
+    setDraft((prev) => (prev ? updateDraftWalkTrack(prev, null) : prev))
+  }
+
+  // Enter the walk sub-mode (the editor's "Caminhar pelo limite"). Lands in the
+  // idle preview (live position showing) — recording begins on "Iniciar". Any
+  // current perimeter is replaced (the editor confirms first).
+  function startWalk() {
+    perimeterCtl.reset(null)
+    walkCtl.reset(null)
+    setWalkRecording(true)
+    setDraft((prev) =>
+      prev ? updateDraftWalkTrack({ ...prev, perimeter: null }, null) : prev,
+    )
+  }
+
+  // Resume walking from where a finished walk stopped: seed the track with the
+  // current vertices (paused — never auto-records) and re-enter recording.
+  function continueWalk() {
+    if (!livePerimeter) return
+    walkCtl.reset({ points: livePerimeter.vertices, status: 'paused' })
+    setWalkRecording(true)
   }
 
   function continueDraft() {
     setResumePending(false)
     setDelimitationStarted(true)
-    // No method yet → choose it; method already set → resume its (placeholder) flow.
-    setChoiceOpen(!draft?.method)
   }
 
-  // Step 1: pick a method, persist it and route to its flow (placeholder for now).
-  function selectMethod(method: DelimitationMethod) {
+  // Entry door: pick how to start. Draw → the editor; walk → the walk screen in
+  // idle preview (live position), recording starts when the user taps "Iniciar".
+  function selectStart(method: DelimitationMethod) {
+    setStartChosen(true)
+    if (method === 'walk') {
+      walkCtl.reset(null)
+      setWalkRecording(true)
+      return
+    }
+    // Draw: persist the starting method so a reload lands in the editor.
     setDraft((prev) =>
       prev
-        ? // Keep the live perimeter when persisting the method choice.
-          updateDraftMethod({ ...prev, perimeter: livePerimeter }, method)
+        ? updateDraftMethod({ ...prev, perimeter: livePerimeter }, 'draw')
         : prev,
     )
-    setChoiceOpen(false)
-  }
-
-  // With only two methods, the status bar switches straight to the other one.
-  // No method yet, or switching to walk without permission → open Step 1.
-  // A direct switch asks for confirmation first (it's a single tap).
-  function switchMethod() {
-    const current = draft?.method ?? null
-    if (!current) {
-      setChoiceOpen(true)
-      return
-    }
-    const other: DelimitationMethod = current === 'draw' ? 'walk' : 'draw'
-    if (other === 'walk' && locationPermission !== 'granted') {
-      setChoiceOpen(true)
-      return
-    }
-    setConfirmingSwitch(true)
-  }
-
-  function confirmSwitch() {
-    const current = draft?.method ?? null
-    if (current) selectMethod(current === 'draw' ? 'walk' : 'draw')
-    setConfirmingSwitch(false)
   }
 
   // "Começar de novo": discard the draft and go back to the location card,
@@ -268,9 +341,11 @@ export function PropertyAreaPage() {
     setResumePending(false)
     setConfirmingDiscard(false)
     setMinimized(false)
-    setChoiceOpen(false)
+    setStartChosen(false)
+    setWalkRecording(false)
     setDelimitationStarted(false)
     perimeterCtl.reset(null)
+    walkCtl.reset(null)
   }
 
   const isSearching = state.status === 'searching'
@@ -281,21 +356,29 @@ export function PropertyAreaPage() {
   // These work in expanded mode too — expanding only hides the header chrome.
   const definingRegion = !resumePending && !delimitationStarted
   const showResume = resumePending && !delimitationStarted
-  // In progress: either the method-choice overlay (Step 1) or the status bar.
-  const showMethodChoice = delimitationStarted && choiceOpen
   const method = draft?.method ?? null
-  // The "draw" method has its own workspace (US 07); other methods (walk) keep
-  // the placeholder status bar for now.
-  const drawingActive = delimitationStarted && !choiceOpen && method === 'draw'
-  const showActiveChip = delimitationStarted && !choiceOpen && method !== 'draw'
+  // The entry door — once, before anything has been chosen/captured.
+  const showStartChoice = delimitationStarted && !startChosen
+  // The single boundary screen, in one of two sub-modes.
+  const inBoundary = delimitationStarted && startChosen
+  const walkRecordingActive = walkScreenActive
+  const editorActive = inBoundary && !walkRecording
 
-  // "Voltar à área": frame the drawn perimeter while drawing, falling back to
-  // the pin before any vertex exists. Null elsewhere so the control stays hidden.
+  // "Voltar à área": frame the active geometry (drawn perimeter or walking
+  // track), falling back to the pin before any point exists. Null otherwise so
+  // the control stays hidden.
   function recenterTarget(): LatLng[] | null {
-    if (!drawingActive) return null
-    if (livePerimeter && livePerimeter.vertices.length > 0)
-      return livePerimeter.vertices
-    return state.marker ? [state.marker] : null
+    if (walkRecordingActive) {
+      if (walkCtl.path.length > 0) return walkCtl.path
+      if (walkCtl.currentPosition) return [walkCtl.currentPosition]
+      return state.marker ? [state.marker] : null
+    }
+    if (editorActive) {
+      if (livePerimeter && livePerimeter.vertices.length > 0)
+        return livePerimeter.vertices
+      return state.marker ? [state.marker] : null
+    }
+    return null
   }
 
   return (
@@ -316,12 +399,12 @@ export function PropertyAreaPage() {
             onPickLocation={
               definingRegion && !isLocating ? handlePickLocation : undefined
             }
-            hideMarker={drawingActive}
+            hideMarker={inBoundary}
             expanded={expanded}
             onToggleExpand={toggleExpanded}
             recenterTarget={recenterTarget()}
           >
-            {drawingActive && (
+            {editorActive && (
               <PerimeterLayers
                 vertices={perimeterCtl.vertices}
                 closed={perimeterCtl.closed}
@@ -332,6 +415,13 @@ export function PropertyAreaPage() {
                 onSelectVertex={perimeterCtl.select}
                 onDragStart={perimeterCtl.startDrag}
                 onDragVertex={perimeterCtl.dragVertex}
+              />
+            )}
+            {walkRecordingActive && (
+              <WalkTrackLayer
+                path={walkCtl.path}
+                recording={walkCtl.status === 'recording'}
+                current={walkCtl.currentPosition}
               />
             )}
           </PropertyMap>
@@ -418,86 +508,40 @@ export function PropertyAreaPage() {
           </>
         )}
 
-        {/* In progress: non-blocking status of the delimitation + actions to
-            mark/switch the boundary method and to change the location. */}
-        {showActiveChip && (
-          <div className="pointer-events-auto absolute bottom-5 left-1/2 z-1000 w-[min(92vw,22rem)] -translate-x-1/2 animate-sheet-in rounded-2xl bg-paper-50 p-3 shadow-2xl shadow-forest-900/25">
-            <span className="flex items-center gap-2 px-1 text-sm font-medium text-forest-800">
-              <CheckIcon />
-              {statusLabel(method)}
-            </span>
-            <div className="mt-2 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={switchMethod}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-forest-700 px-3 py-2.5 text-sm font-medium text-paper-50 transition hover:bg-forest-800 active:scale-[0.99]"
-              >
-                {method && <SwapIcon />}
-                {switchActionLabel(method)}
-              </button>
-              <button
-                type="button"
-                onClick={changeLocation}
-                className="flex items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2.5 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99]"
-              >
-                <PinIcon />
-                Mudar localização
-              </button>
-            </div>
-          </div>
+        {/* Boundary screen — walk recording sub-mode. */}
+        {walkRecordingActive && (
+          <WalkControls
+            ctl={walkCtl}
+            locationCoord={state.marker ?? state.center}
+            onGoToLocation={changeLocation}
+            onFinish={finishWalk}
+            onDiscard={discardWalk}
+            onExit={exitWalkToEditor}
+          />
         )}
 
-        {/* US 07: drawing workspace (left sidebar / bottom sheet) for "draw". */}
-        {drawingActive && (
+        {/* Boundary screen — manual editor (always the home; walk is an action). */}
+        {editorActive && (
           <DrawControls
             ctl={perimeterCtl}
             method={method}
             locationCoord={state.marker ?? state.center}
             onGoToLocation={changeLocation}
-            onGoToMethod={() => setChoiceOpen(true)}
+            onStartWalk={startWalk}
+            onContinueWalk={continueWalk}
           />
         )}
 
-        {/* Step 1: full-screen method choice over the persistent map. */}
-        {showMethodChoice && (
-          <MethodChoice
+        {/* Entry door over the persistent map: how to start the boundary. */}
+        {showStartChoice && (
+          <StartChoice
             permission={locationPermission}
-            onSelect={selectMethod}
+            onSelect={selectStart}
             onRequestPermission={requestLocationPermission}
-            onBack={() => setChoiceOpen(false)}
+            onBack={changeLocation}
           />
         )}
       </div>
-
-      {/* Switching method is a single tap — confirm before changing. */}
-      {confirmingSwitch && (
-        <div className="absolute inset-0 z-1000 flex items-center justify-center bg-forest-900/50 p-5">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
-            <h3 className="font-display text-lg font-semibold text-forest-900">
-              Trocar a forma de marcar?
-            </h3>
-            <p className="mt-2 text-sm text-ink-600">
-              Você vai mudar para <strong className="text-ink-900">{switchActionLabel(method)}</strong>.
-            </p>
-            <div className="mt-4 flex gap-2">
-              <button
-                type="button"
-                className={secondaryButton}
-                onClick={() => setConfirmingSwitch(false)}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                className={primaryButton}
-                onClick={confirmSwitch}
-              >
-                Trocar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Destructive action keeps a focused confirmation. */}
       {confirmingDiscard && (
@@ -585,25 +629,6 @@ function CheckIcon() {
   )
 }
 
-function PinIcon() {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z" />
-      <circle cx="12" cy="11" r="2" />
-    </svg>
-  )
-}
-
 function CloseIcon() {
   return (
     <svg
@@ -622,23 +647,4 @@ function CloseIcon() {
   )
 }
 
-function SwapIcon() {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M7 4 3 8l4 4" />
-      <path d="M3 8h14" />
-      <path d="m17 20 4-4-4-4" />
-      <path d="M21 16H7" />
-    </svg>
-  )
-}
+

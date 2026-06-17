@@ -64,14 +64,72 @@ export function polygonAreaSquareMeters(vertices: LatLng[]): number {
   return Math.abs((total * EARTH_RADIUS_M * EARTH_RADIUS_M) / 2)
 }
 
-// "850 m" / "1,23 km" (pt-BR decimal comma).
-export function formatLength(meters: number): string {
-  if (meters < 1000) return `${Math.round(meters)} m`
-  return `${(meters / 1000).toFixed(2).replace('.', ',')} km`
+// Projects a point to local planar meters relative to a reference (equirect-
+// angular approximation — accurate at field scale). The reference is the origin.
+function localXY(p: LatLng, ref: LatLng): [number, number] {
+  const x = EARTH_RADIUS_M * toRad(p[1] - ref[1]) * Math.cos(toRad(ref[0]))
+  const y = EARTH_RADIUS_M * toRad(p[0] - ref[0])
+  return [x, y]
 }
 
-// "640 m²" under 1 ha, "12,34 ha" above (pt-BR decimal comma).
+// Perpendicular distance (meters) from point `p` to the segment `a`–`b`.
+function pointToSegmentMeters(p: LatLng, a: LatLng, b: LatLng): number {
+  const [px, py] = localXY(p, a)
+  const [bx, by] = localXY(b, a)
+  const segLen2 = bx * bx + by * by
+  if (segLen2 === 0) return Math.hypot(px, py)
+  const t = Math.max(0, Math.min(1, (px * bx + py * by) / segLen2))
+  return Math.hypot(px - t * bx, py - t * by)
+}
+
+// Ramer–Douglas–Peucker: drops points that lie within `toleranceMeters` of the
+// line between the kept neighbours. Endpoints are always kept.
+function rdp(points: LatLng[], toleranceMeters: number): LatLng[] {
+  if (points.length <= 2) return points
+  const end = points.length - 1
+  let maxDist = 0
+  let index = 0
+  for (let i = 1; i < end; i++) {
+    const d = pointToSegmentMeters(points[i], points[0], points[end])
+    if (d > maxDist) {
+      maxDist = d
+      index = i
+    }
+  }
+  if (maxDist <= toleranceMeters) return [points[0], points[end]]
+  const left = rdp(points.slice(0, index + 1), toleranceMeters)
+  const right = rdp(points.slice(index), toleranceMeters)
+  return [...left.slice(0, -1), ...right]
+}
+
+/**
+ * Simplifies a recorded path to the fewest vertices that still represent its
+ * shape within `toleranceMeters`. Curvy stretches keep more points, straight
+ * ones fewer — so the vertex count adapts to each boundary's complexity.
+ */
+export function simplifyPath(
+  points: LatLng[],
+  toleranceMeters: number,
+): LatLng[] {
+  return rdp(points, toleranceMeters)
+}
+
+// "850 m" / "1,23 km"; very large values go compact ("39 mil km") so they never
+// overflow the small stat cards (pt-BR decimal comma + grouping).
+export function formatLength(meters: number): string {
+  if (meters < 1000) return `${Math.round(meters)} m`
+  const km = meters / 1000
+  if (km < 1000)
+    return `${km.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} km`
+  return `${km.toLocaleString('pt-BR', { notation: 'compact', maximumFractionDigits: 1 })} km`
+}
+
+// "640 m²" under 1 ha, "12,34 ha" above; very large values go compact
+// ("7 bi ha") so they stay readable in the stat cards.
 export function formatArea(squareMeters: number): string {
   if (squareMeters < 10000) return `${Math.round(squareMeters)} m²`
-  return `${(squareMeters / 10000).toFixed(2).replace('.', ',')} ha`
+  const ha = squareMeters / 10000
+  if (ha < 1000)
+    return `${ha.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ha`
+  return `${ha.toLocaleString('pt-BR', { notation: 'compact', maximumFractionDigits: 1 })} ha`
 }

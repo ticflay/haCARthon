@@ -120,10 +120,11 @@ export function PerimeterLayers({
   const shapeRef = useRef<L.Polyline | L.Polygon | null>(null)
   const casingRef = useRef<L.Polyline | L.Polygon | null>(null)
   const edgeRefs = useRef<(L.Marker | null)[]>([])
+  const insertRefs = useRef<(L.Marker | null)[]>([])
 
-  // Live-update the shape (and its casing) and edge labels as a vertex is
-  // dragged, so the user sees the resulting outline before dropping. State is
-  // committed on dragend.
+  // Live-update the shape (and its casing), edge labels and the "+" insert
+  // handles as a vertex is dragged, so everything tracks the outline before
+  // dropping. State is committed on dragend.
   function previewDrag(index: number, coords: LatLng) {
     const next = vertices.map((v, i) => (i === index ? coords : v))
     shapeRef.current?.setLatLngs(next)
@@ -133,6 +134,9 @@ export function PerimeterLayers({
       if (!marker) return
       marker.setLatLng(edge.mid)
       marker.setIcon(edgeLabelIcon(edge.text))
+    })
+    insertableEdges(next, closed).forEach((edge, i) => {
+      insertRefs.current[i]?.setLatLng(edge.mid)
     })
   }
 
@@ -203,9 +207,12 @@ export function PerimeterLayers({
       {/* Insert handles: a "+" at each edge midpoint. Tapping splits that edge
           with a new vertex (selected, so it can be dragged into place). */}
       {editable &&
-        insertableEdges(vertices, closed).map((edge) => (
+        insertableEdges(vertices, closed).map((edge, i) => (
           <Marker
             key={`insert-${edge.insertAt}`}
+            ref={(m) => {
+              insertRefs.current[i] = m
+            }}
             position={edge.mid}
             icon={midpointIcon()}
             keyboard={false}

@@ -15,7 +15,11 @@ type DrawControlsProps = {
   method: DelimitationMethod | null
   locationCoord: LatLng | null
   onGoToLocation: () => void
-  onGoToMethod: () => void
+  // Walk actions within the boundary screen: start a fresh walk, or — for a
+  // walked perimeter — resume it (starting over from zero lives inside the walk
+  // screen's "discard" action).
+  onStartWalk: () => void
+  onContinueWalk: () => void
 }
 
 function title(ctl: UsePerimeter): string {
@@ -35,12 +39,6 @@ function instruction(ctl: UsePerimeter): string {
   return 'Continue tocando para adicionar cantos ou feche o perímetro.'
 }
 
-function methodLabel(method: DelimitationMethod | null): string {
-  if (method === 'draw') return 'Desenhar no mapa'
-  if (method === 'walk') return 'Caminhar pelo limite'
-  return 'Não definido'
-}
-
 function formatCoord([lat, lng]: LatLng): string {
   return `${lat.toFixed(5)}, ${lng.toFixed(5)}`
 }
@@ -56,31 +54,42 @@ function areaSummary(ctl: UsePerimeter): string {
  * actions) and hidden (a floating button so the map is fully visible).
  */
 export function DrawControls(props: DrawControlsProps) {
-  const { ctl, method, locationCoord, onGoToLocation, onGoToMethod } = props
+  const { ctl, method, locationCoord, onGoToLocation } = props
   // Mobile sheet: collapsed (thin bar, default) or open (full details). Starts
   // collapsed so the map is dominant and the panel never "opens by itself".
   const [sheetOpen, setSheetOpen] = useState(false)
   // Confirmation for the destructive "discard all points".
   const [confirmingClear, setConfirmingClear] = useState(false)
   const requestClear = () => setConfirmingClear(true)
+  // Confirmation for starting a walk that replaces hand-drawn points.
+  const [confirmingReplace, setConfirmingReplace] = useState(false)
+
+  // Starting a fresh walk replaces the current geometry: confirm first when
+  // there are points to lose, otherwise enter recording directly.
+  const requestStartWalk = () =>
+    ctl.vertices.length > 0 ? setConfirmingReplace(true) : props.onStartWalk()
+
+  const walkActions: WalkActions = {
+    walked: method === 'walk' && ctl.vertices.length > 0,
+    onStartWalk: requestStartWalk,
+    onContinueWalk: props.onContinueWalk,
+  }
 
   // The active step's tools live inside its own accordion (StepsNav), so the
   // panels just render {steps} — no sibling content dumped below the list.
   const drawingTools = (
     <>
       <Summary ctl={ctl} />
-      <PointList ctl={ctl} />
-      <Actions ctl={ctl} onRequestClear={requestClear} />
+      <PointList ctl={ctl} onRequestClear={requestClear} />
+      <Actions ctl={ctl} walk={walkActions} />
     </>
   )
 
   const steps = (
     <StepsNav
       ctl={ctl}
-      method={method}
       locationCoord={locationCoord}
       onGoToLocation={onGoToLocation}
-      onGoToMethod={onGoToMethod}
       drawingTools={drawingTools}
     />
   )
@@ -121,8 +130,27 @@ export function DrawControls(props: DrawControlsProps) {
           }}
         />
       )}
+
+      {confirmingReplace && (
+        <ReplaceWalkConfirm
+          count={ctl.vertices.length}
+          onCancel={() => setConfirmingReplace(false)}
+          onConfirm={() => {
+            setConfirmingReplace(false)
+            props.onStartWalk()
+          }}
+        />
+      )}
     </>
   )
+}
+
+// Walk-related actions surfaced inside the editor, plus whether the current
+// perimeter came from a walk (drives which actions show).
+type WalkActions = {
+  walked: boolean
+  onStartWalk: () => void
+  onContinueWalk: () => void
 }
 
 // The single, labeled control that opens/collapses the sheet. The grabber above
@@ -176,7 +204,17 @@ function CompactBar({ ctl }: { ctl: UsePerimeter }) {
           <CompactPrimary onClick={ctl.closeRing}>Fechar área</CompactPrimary>
         )}
         {ctl.closed && !ctl.confirmed && (
-          <CompactPrimary onClick={ctl.confirm}>Confirmar</CompactPrimary>
+          <>
+            <button
+              type="button"
+              onClick={ctl.reopenRing}
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99]"
+            >
+              <ReopenIcon />
+              Reabrir
+            </button>
+            <CompactPrimary onClick={ctl.confirm}>Confirmar</CompactPrimary>
+          </>
         )}
         {ctl.confirmed && (
           <CompactPrimary onClick={ctl.edit}>Editar</CompactPrimary>
@@ -197,17 +235,19 @@ function CompactBar({ ctl }: { ctl: UsePerimeter }) {
   )
 }
 
-// Collapsible list of the delimitation steps, with one-click return to past
-// ones. The active step (3) holds the drawing tools inside its own accordion,
-// so all three steps behave the same: collapse to hide, expand to work.
+// Collapsible list of the two delimitation steps. The active step (2, "Definir
+// limites") holds the editing tools inside its own accordion.
 function StepsNav({
   ctl,
-  method,
   locationCoord,
   onGoToLocation,
-  onGoToMethod,
   drawingTools,
-}: DrawControlsProps & { drawingTools: ReactNode }) {
+}: {
+  ctl: UsePerimeter
+  locationCoord: LatLng | null
+  onGoToLocation: () => void
+  drawingTools: ReactNode
+}) {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-moss-500">
@@ -222,14 +262,7 @@ function StepsNav({
       />
       <StepItem
         index={2}
-        name="Escolher método"
-        summary={methodLabel(method)}
-        done
-        onReturn={onGoToMethod}
-      />
-      <StepItem
-        index={3}
-        name="Desenhar limite"
+        name="Definir limites"
         summary={instruction(ctl)}
         done={false}
         defaultOpen
@@ -318,8 +351,8 @@ function Summary({ ctl }: { ctl: UsePerimeter }) {
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div>
-      <p className="font-display text-sm font-semibold text-forest-900">
+    <div className="min-w-0">
+      <p className="truncate font-display text-sm font-semibold text-forest-900">
         {value}
       </p>
       <p className="text-[11px] text-ink-600">{label}</p>
@@ -327,8 +360,18 @@ function Stat({ label, value }: { label: string; value: string }) {
   )
 }
 
-function PointList({ ctl }: { ctl: UsePerimeter }) {
+function PointList({
+  ctl,
+  onRequestClear,
+}: {
+  ctl: UsePerimeter
+  onRequestClear: () => void
+}) {
   const { vertices, closed, selectedIndex, editable } = ctl
+  // Collapsed by default to keep the panel compact; selecting a point on the
+  // map reveals the list so its "remove" action is reachable.
+  const [open, setOpen] = useState(false)
+  const expanded = open || selectedIndex !== null
 
   if (vertices.length === 0) {
     return (
@@ -341,8 +384,35 @@ function PointList({ ctl }: { ctl: UsePerimeter }) {
   const lengths = edgeLengths(vertices, closed)
 
   return (
-    <ul className="flex flex-col gap-1.5">
-      {vertices.map((vertex, i) => {
+    <div className="flex flex-col gap-1.5">
+      {/* Header: toggle (label + count) on the left, discard-all on the right. */}
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={expanded}
+          className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-moss-500 transition hover:text-forest-700"
+        >
+          <span className={`transition ${expanded ? 'rotate-180' : ''}`}>
+            <ChevronDownIcon />
+          </span>
+          Pontos · {vertices.length}
+        </button>
+        {editable && (
+          <button
+            type="button"
+            onClick={onRequestClear}
+            className="inline-flex items-center gap-1 text-[12px] font-medium text-red-700 underline underline-offset-2 transition hover:text-red-800 active:scale-[0.99]"
+          >
+            <TrashIcon />
+            Descartar
+          </button>
+        )}
+      </div>
+
+      {expanded && (
+        <ul className="flex flex-col gap-1.5">
+          {vertices.map((vertex, i) => {
         const selected = selectedIndex === i
         const edge = lengths[i]
         return (
@@ -386,62 +456,157 @@ function PointList({ ctl }: { ctl: UsePerimeter }) {
             )}
           </li>
         )
-      })}
-    </ul>
+          })}
+        </ul>
+      )}
+    </div>
   )
 }
 
 function Actions({
   ctl,
-  onRequestClear,
+  walk,
 }: {
   ctl: UsePerimeter
-  onRequestClear: () => void
+  walk: WalkActions
 }) {
+  const editable = !ctl.confirmed
+  const started = ctl.vertices.length > 0
+
+  // Empty editor: drawing is the expected path, so walk is just a quiet "ou…"
+  // link — nothing competing with tapping the map.
+  if (editable && !started) {
+    return (
+      <p className="flex flex-wrap items-center justify-center gap-1 pt-0.5 text-[13px] text-ink-600">
+        Ou
+        <LinkAction onClick={walk.onStartWalk}>
+          <WalkIcon />
+          caminhar pelo limite
+        </LinkAction>
+      </p>
+    )
+  }
+
   return (
-    <div className="flex flex-col gap-2">
-      {!ctl.confirmed && (
-        <div className="grid grid-cols-2 gap-2">
-          <ToolButton onClick={ctl.undo} disabled={!ctl.canUndo}>
-            <UndoIcon />
-            Desfazer
-          </ToolButton>
-          <ToolButton onClick={ctl.redo} disabled={!ctl.canRedo}>
-            <RedoIcon />
-            Refazer
-          </ToolButton>
-        </div>
-      )}
-
-      {ctl.canClose && (
-        <PrimaryButton onClick={ctl.closeRing}>Fechar perímetro</PrimaryButton>
-      )}
-
-      {ctl.closed && !ctl.confirmed && (
-        <>
-          <PrimaryButton onClick={ctl.confirm}>
+    <div className="flex flex-col gap-3">
+      {/* Section 1 — the main action: close → confirm, always present, only
+          enabling/disabling as the ring closes. */}
+      {editable && (
+        <div className="flex flex-col gap-2">
+          <PrimaryButton onClick={ctl.closeRing} disabled={!ctl.canClose}>
+            Fechar perímetro
+          </PrimaryButton>
+          <PrimaryButton onClick={ctl.confirm} disabled={!ctl.closed}>
             Confirmar perímetro
           </PrimaryButton>
-          <SecondaryButton onClick={ctl.reopenRing}>
-            Reabrir para editar
-          </SecondaryButton>
-        </>
+        </div>
       )}
 
       {ctl.confirmed && (
         <SecondaryButton onClick={ctl.edit}>Editar limite</SecondaryButton>
       )}
 
-      {!ctl.confirmed && ctl.vertices.length > 0 && (
-        <button
-          type="button"
-          onClick={onRequestClear}
-          className="flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium text-red-700 transition hover:bg-red-50 active:scale-[0.99]"
-        >
-          <TrashIcon />
-          Descartar pontos
-        </button>
+      {/* Section 2 — editing tools: undo/redo + reopen, on one row. */}
+      {editable && (
+        <div className="flex gap-2 border-t border-paper-100 pt-3">
+          <IconButton onClick={ctl.undo} disabled={!ctl.canUndo} label="Desfazer">
+            <UndoIcon />
+          </IconButton>
+          <IconButton onClick={ctl.redo} disabled={!ctl.canRedo} label="Refazer">
+            <RedoIcon />
+          </IconButton>
+          <button
+            type="button"
+            onClick={ctl.reopenRing}
+            disabled={!ctl.closed}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:active:scale-100"
+          >
+            Reabrir para editar
+          </button>
+        </div>
       )}
+
+      {/* Section 3 — alternatives, as compact links. (Discarding the points
+          now lives in the point-list header.) */}
+      <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 border-t border-paper-100 pt-3 text-[13px] text-ink-600">
+        {walk.walked ? (
+          <LinkAction onClick={walk.onContinueWalk}>
+            <WalkIcon />
+            Retomar caminhada
+          </LinkAction>
+        ) : (
+          <span className="inline-flex flex-wrap items-center gap-1">
+            Ou
+            <LinkAction onClick={walk.onStartWalk}>
+              <WalkIcon />
+              caminhar pelo limite
+            </LinkAction>
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// A compact text-link action — keeps secondary actions from reading as a wall
+// of buttons.
+function LinkAction({
+  onClick,
+  tone = 'forest',
+  children,
+}: {
+  onClick: () => void
+  tone?: 'forest' | 'red'
+  children: ReactNode
+}) {
+  const color =
+    tone === 'red'
+      ? 'text-red-700 hover:text-red-800'
+      : 'text-forest-700 hover:text-forest-800'
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex items-center gap-1 font-medium underline underline-offset-2 transition active:scale-[0.99] ${color}`}
+    >
+      {children}
+    </button>
+  )
+}
+
+// Starting a walk over hand-drawn points replaces them — confirm first.
+function ReplaceWalkConfirm({
+  count,
+  onCancel,
+  onConfirm,
+}: {
+  count: number
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <div className="pointer-events-auto absolute inset-0 z-1100 flex items-center justify-center bg-forest-900/50 p-5">
+      <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+        <h3 className="font-display text-lg font-semibold text-forest-900">
+          Caminhar pelo limite?
+        </h3>
+        <p className="mt-2 text-sm text-ink-600">
+          A caminhada gera um novo perímetro e substitui os {count} pontos atuais.
+          Esta ação não pode ser desfeita.
+        </p>
+        <div className="mt-4 flex gap-2">
+          <SecondaryButton onClick={onCancel} className="flex-1">
+            Cancelar
+          </SecondaryButton>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="flex-1 rounded-xl bg-forest-700 px-4 py-3 font-medium text-paper-50 transition hover:bg-forest-800 active:scale-[0.99]"
+          >
+            Caminhar
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -484,16 +649,19 @@ function ClearConfirm({
 
 function PrimaryButton({
   onClick,
+  disabled = false,
   children,
 }: {
   onClick: () => void
+  disabled?: boolean
   children: ReactNode
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="w-full rounded-xl bg-forest-700 px-4 py-3 font-medium text-paper-50 shadow-sm shadow-forest-900/20 transition hover:bg-forest-800 active:scale-[0.99]"
+      disabled={disabled}
+      className="w-full rounded-xl bg-forest-700 px-4 py-3 font-medium text-paper-50 shadow-sm shadow-forest-900/20 transition hover:bg-forest-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-forest-700 disabled:active:scale-100"
     >
       {children}
     </button>
@@ -538,26 +706,6 @@ function SecondaryButton({
   )
 }
 
-function ToolButton({
-  onClick,
-  disabled,
-  children,
-}: {
-  onClick: () => void
-  disabled: boolean
-  children: ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="flex items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2.5 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40"
-    >
-      {children}
-    </button>
-  )
-}
 
 function IconButton({
   onClick,
@@ -597,6 +745,26 @@ function RedoIcon() {
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m15 14 5-5-5-5" />
       <path d="M20 9H9a5 5 0 0 0 0 10h1" />
+    </svg>
+  )
+}
+
+function ReopenIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="11" width="18" height="11" rx="2" />
+      <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+    </svg>
+  )
+}
+
+function WalkIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="13" cy="4" r="1" />
+      <path d="m9 20 3-6-2-4 4 2 2 3" />
+      <path d="m6 14 2-1 2-4" />
+      <path d="m14 9 3 1 2-1" />
     </svg>
   )
 }
