@@ -17,6 +17,7 @@ type HistoryState = {
 type PerimeterAction =
   | { type: 'RESET'; perimeter: Perimeter | null }
   | { type: 'ADD'; coords: LatLng }
+  | { type: 'INSERT'; index: number; coords: LatLng }
   | { type: 'DRAG_START' }
   | { type: 'DRAG_MOVE'; index: number; coords: LatLng }
   | { type: 'REMOVE'; index: number }
@@ -66,6 +67,21 @@ function reducer(state: HistoryState, action: PerimeterAction): HistoryState {
           closed: false,
         },
         selectedIndex: null,
+      }
+    }
+
+    // Insert a vertex between two existing ones (splitting an edge). Unlike ADD
+    // this works on a closed ring too; the new vertex is selected so it can be
+    // dragged into place right after the tap.
+    case 'INSERT': {
+      if (state.confirmed) return state
+      const vertices = [...state.present.vertices]
+      vertices.splice(action.index, 0, action.coords)
+      return {
+        ...state,
+        ...commit(state),
+        present: { ...state.present, vertices },
+        selectedIndex: action.index,
       }
     }
 
@@ -196,6 +212,8 @@ export function usePerimeter(initial: Perimeter | null) {
     editable: !confirmed,
     reset: (p: Perimeter | null) => dispatch({ type: 'RESET', perimeter: p }),
     addVertex: (coords: LatLng) => dispatch({ type: 'ADD', coords }),
+    insertVertex: (index: number, coords: LatLng) =>
+      dispatch({ type: 'INSERT', index, coords }),
     startDrag: () => dispatch({ type: 'DRAG_START' }),
     dragVertex: (index: number, coords: LatLng) =>
       dispatch({ type: 'DRAG_MOVE', index, coords }),

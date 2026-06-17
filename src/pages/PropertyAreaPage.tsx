@@ -289,6 +289,15 @@ export function PropertyAreaPage() {
   const drawingActive = delimitationStarted && !choiceOpen && method === 'draw'
   const showActiveChip = delimitationStarted && !choiceOpen && method !== 'draw'
 
+  // "Voltar à área": frame the drawn perimeter while drawing, falling back to
+  // the pin before any vertex exists. Null elsewhere so the control stays hidden.
+  function recenterTarget(): LatLng[] | null {
+    if (!drawingActive) return null
+    if (livePerimeter && livePerimeter.vertices.length > 0)
+      return livePerimeter.vertices
+    return state.marker ? [state.marker] : null
+  }
+
   return (
     <div className="relative flex h-full w-full flex-col">
       {!expanded && <AppHeader title="Área do imóvel" />}
@@ -310,6 +319,7 @@ export function PropertyAreaPage() {
             hideMarker={drawingActive}
             expanded={expanded}
             onToggleExpand={toggleExpanded}
+            recenterTarget={recenterTarget()}
           >
             {drawingActive && (
               <PerimeterLayers
@@ -318,6 +328,7 @@ export function PropertyAreaPage() {
                 selectedIndex={perimeterCtl.selectedIndex}
                 editable={perimeterCtl.editable}
                 onAddVertex={perimeterCtl.addVertex}
+                onInsertVertex={perimeterCtl.insertVertex}
                 onSelectVertex={perimeterCtl.select}
                 onDragStart={perimeterCtl.startDrag}
                 onDragVertex={perimeterCtl.dragVertex}

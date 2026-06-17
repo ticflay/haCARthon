@@ -60,8 +60,20 @@ type PropertyMapProps = {
   expanded?: boolean
   /** When omitted, the expand control is hidden (e.g. map used as a backdrop). */
   onToggleExpand?: () => void
+  /** Points to frame with the "Voltar à área" control. Omit/empty to hide it. */
+  recenterTarget?: LatLng[] | null
   /** Extra Leaflet layers rendered inside the map (e.g. the perimeter). */
   children?: ReactNode
+}
+
+// Lifts the Leaflet map instance up to the component so controls outside the
+// MapContainer (which have no useMap context) can drive it imperatively.
+function MapReady({ onReady }: { onReady: (map: L.Map) => void }) {
+  const map = useMap()
+  useEffect(() => {
+    onReady(map)
+  }, [map, onReady])
+  return null
 }
 
 // Flies the map to `target` whenever it changes (e.g. location found / result selected).
@@ -165,6 +177,26 @@ function ExpandButton({
   )
 }
 
+function RecenterButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="Voltar à área"
+      title="Voltar à área"
+      className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/30 bg-forest-900/80 text-paper-50 shadow-lg backdrop-blur transition hover:bg-forest-900 active:scale-95"
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="7" />
+        <line x1="12" y1="2" x2="12" y2="5" />
+        <line x1="12" y1="19" x2="12" y2="22" />
+        <line x1="2" y1="12" x2="5" y2="12" />
+        <line x1="19" y1="12" x2="22" y2="12" />
+      </svg>
+    </button>
+  )
+}
+
 export function PropertyMap({
   initialCenter,
   initialZoom,
@@ -176,25 +208,44 @@ export function PropertyMap({
   hideMarker = false,
   expanded = false,
   onToggleExpand,
+  recenterTarget,
   children,
 }: PropertyMapProps) {
   const [layer, setLayer] = useState<LayerId>('satellite')
+  const [map, setMap] = useState<L.Map | null>(null)
   const tiles = LAYERS[layer]
+
+  const canRecenter = Boolean(map && recenterTarget && recenterTarget.length > 0)
+
+  // Frame the drawn area (or fly to the single point) so it's easy to get back
+  // after panning away.
+  function recenter() {
+    if (!map || !recenterTarget || recenterTarget.length === 0) return
+    if (recenterTarget.length === 1) {
+      map.flyTo(recenterTarget[0], Math.max(map.getZoom(), flyToZoom))
+    } else {
+      map.flyToBounds(L.latLngBounds(recenterTarget), { padding: [48, 48] })
+    }
+  }
 
   return (
     <div className="relative h-full w-full">
       <MapContainer
         center={initialCenter}
         zoom={initialZoom}
+        maxZoom={21}
         className="h-full w-full"
         zoomControl={false}
       >
-        {/* key forces a clean swap when the source changes */}
+        {/* key forces a clean swap when the source changes. maxNativeZoom caps
+            real tile fetches at 19 (broadly available in rural BR); maxZoom lets
+            the map overzoom to 21 by upscaling, for precise vertex placement. */}
         <TileLayer
           key={layer}
           attribution={tiles.attribution}
           url={tiles.url}
-          maxZoom={19}
+          maxNativeZoom={19}
+          maxZoom={21}
         />
         {/* Bottom-right keeps the zoom clear of the panel/FAB (top-left) and
             the controls (top-right). */}
@@ -215,6 +266,7 @@ export function PropertyMap({
             }
           />
         )}
+        <MapReady onReady={setMap} />
         <FlyTo target={flyTo} zoom={flyToZoom} />
         {onPickLocation && <LocationPicker onPick={onPickLocation} />}
         {onMove && <MoveReporter onMove={onMove} />}
@@ -225,6 +277,7 @@ export function PropertyMap({
       {/* View controls, top-right */}
       <div className="absolute right-3 top-3 z-1000 flex items-center gap-2">
         <LayerToggle active={layer} onChange={setLayer} />
+        {canRecenter && <RecenterButton onClick={recenter} />}
         {onToggleExpand && (
           <ExpandButton expanded={expanded} onToggle={onToggleExpand} />
         )}

@@ -57,12 +57,22 @@ function areaSummary(ctl: UsePerimeter): string {
  */
 export function DrawControls(props: DrawControlsProps) {
   const { ctl, method, locationCoord, onGoToLocation, onGoToMethod } = props
-  // Mobile sheet sizing.
-  const [mobileFull, setMobileFull] = useState(false)
-  const [mobileHidden, setMobileHidden] = useState(false)
+  // Mobile sheet: collapsed (thin bar, default) or open (full details). Starts
+  // collapsed so the map is dominant and the panel never "opens by itself".
+  const [sheetOpen, setSheetOpen] = useState(false)
   // Confirmation for the destructive "discard all points".
   const [confirmingClear, setConfirmingClear] = useState(false)
   const requestClear = () => setConfirmingClear(true)
+
+  // The active step's tools live inside its own accordion (StepsNav), so the
+  // panels just render {steps} — no sibling content dumped below the list.
+  const drawingTools = (
+    <>
+      <Summary ctl={ctl} />
+      <PointList ctl={ctl} />
+      <Actions ctl={ctl} onRequestClear={requestClear} />
+    </>
+  )
 
   const steps = (
     <StepsNav
@@ -71,6 +81,7 @@ export function DrawControls(props: DrawControlsProps) {
       locationCoord={locationCoord}
       onGoToLocation={onGoToLocation}
       onGoToMethod={onGoToMethod}
+      drawingTools={drawingTools}
     />
   )
 
@@ -80,48 +91,25 @@ export function DrawControls(props: DrawControlsProps) {
       <aside className="pointer-events-auto absolute bottom-0 left-0 top-0 z-1000 hidden w-80 flex-col bg-paper-50 shadow-2xl shadow-forest-900/20 md:flex">
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
           {steps}
-          <Summary ctl={ctl} />
-          <PointList ctl={ctl} />
-          <Actions ctl={ctl} onRequestClear={requestClear} />
         </div>
       </aside>
 
-      {/* Mobile: bottom sheet (hidden / compact / full). */}
-      {mobileHidden ? (
-        <button
-          type="button"
-          onClick={() => setMobileHidden(false)}
-          className="pointer-events-auto absolute bottom-4 left-1/2 z-1000 flex -translate-x-1/2 items-center gap-2 rounded-full bg-forest-700 py-2.5 pl-4 pr-3 text-sm font-medium text-paper-50 shadow-xl shadow-forest-900/30 animate-sheet-in md:hidden"
+      {/* Mobile: bottom sheet with two states — collapsed (thin bar) / open
+          (full). One labeled button toggles between them; nothing else does. */}
+      <div className="pointer-events-none absolute inset-0 z-1000 flex items-end md:hidden">
+        <div
+          className={`pointer-events-auto flex w-full flex-col bg-paper-50 shadow-2xl shadow-forest-900/25 animate-sheet-in ${sheetOpen ? 'h-full rounded-none' : 'rounded-t-2xl'}`}
         >
-          {areaSummary(ctl)}
-          <ChevronUpIcon />
-        </button>
-      ) : (
-        <div className="pointer-events-none absolute inset-0 z-1000 flex items-end md:hidden">
-          <div
-            className={`pointer-events-auto flex w-full flex-col bg-paper-50 shadow-2xl shadow-forest-900/25 animate-sheet-in ${mobileFull ? 'h-full rounded-none' : 'rounded-t-2xl'}`}
-          >
-            <SheetHandle
-              full={mobileFull}
-              onToggle={() => setMobileFull((v) => !v)}
-              onHide={() => {
-                setMobileHidden(true)
-                setMobileFull(false)
-              }}
-            />
-            {mobileFull ? (
-              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4">
-                {steps}
-                <Summary ctl={ctl} />
-                <PointList ctl={ctl} />
-                <Actions ctl={ctl} onRequestClear={requestClear} />
-              </div>
-            ) : (
-              <CompactBar ctl={ctl} onExpand={() => setMobileFull(true)} />
-            )}
-          </div>
+          <SheetToggle open={sheetOpen} onToggle={() => setSheetOpen((v) => !v)} />
+          {sheetOpen ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4">
+              {steps}
+            </div>
+          ) : (
+            <CompactBar ctl={ctl} />
+          )}
         </div>
-      )}
+      </div>
 
       {confirmingClear && (
         <ClearConfirm
@@ -137,65 +125,43 @@ export function DrawControls(props: DrawControlsProps) {
   )
 }
 
-function SheetHandle({
-  full,
-  onToggle,
-  onHide,
-}: {
-  full: boolean
-  onToggle: () => void
-  onHide: () => void
-}) {
+// The single, labeled control that opens/collapses the sheet. The grabber above
+// is purely decorative ("this is a sheet") — only the button below toggles, so
+// there is no misleading drag affordance and no accidental tap target.
+function SheetToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   return (
-    <div className="relative flex shrink-0 items-center justify-center pt-2">
-      {/* Center: grabber + a chevron that points the way it expands. */}
+    <div className="flex shrink-0 flex-col items-center pt-2">
+      <span className="h-1.5 w-10 rounded-full bg-paper-100" aria-hidden="true" />
       <button
         type="button"
         onClick={onToggle}
-        aria-label={full ? 'Recolher para compacto' : 'Abrir em tela cheia'}
-        aria-expanded={full}
-        className="flex flex-1 flex-col items-center gap-0.5 py-1 text-ink-600"
+        aria-expanded={open}
+        aria-label={open ? 'Recolher painel' : 'Abrir detalhes'}
+        className="mt-1 flex w-full items-center justify-center gap-1.5 py-3 text-sm font-medium text-forest-700 transition hover:bg-paper-100/50 active:scale-[0.99]"
       >
-        <span className="h-1.5 w-10 rounded-full bg-paper-100" />
-        {full ? <ChevronDownIcon /> : <ChevronUpIcon />}
-      </button>
-      {/* Right: minimize to the floating button (distinct from collapse). */}
-      <button
-        type="button"
-        onClick={onHide}
-        aria-label="Minimizar painel"
-        className="absolute right-2 top-2 rounded-full p-1.5 text-ink-600 transition hover:bg-paper-100 active:scale-95"
-      >
-        <MinimizeIcon />
+        {open ? <ChevronDownIcon /> : <ChevronUpIcon />}
+        {open ? 'Recolher' : 'Detalhes'}
       </button>
     </div>
   )
 }
 
 // Mobile compact view: a one-line summary plus the most useful quick actions.
-// When a vertex is selected (tapped on the map), surface "remove point" here too.
-function CompactBar({
-  ctl,
-  onExpand,
-}: {
-  ctl: UsePerimeter
-  onExpand: () => void
-}) {
+// The summary is plain text (not a tap target) so the sheet can't open by
+// accident — only the SheetToggle button opens it. When a vertex is selected
+// (tapped on the map), surface "remove point" here too.
+function CompactBar({ ctl }: { ctl: UsePerimeter }) {
   const selected = ctl.selectedIndex
 
   return (
     <div className="flex flex-col gap-2 px-4 pb-4">
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onExpand}
-          className="min-w-0 flex-1 text-left"
-        >
+        <div className="min-w-0 flex-1">
           <p className="truncate font-display text-sm font-semibold text-forest-900">
             {title(ctl)}
           </p>
           <p className="truncate text-[11px] text-ink-600">{areaSummary(ctl)}</p>
-        </button>
+        </div>
         {!ctl.confirmed && (
           <>
             <IconButton onClick={ctl.undo} disabled={!ctl.canUndo} label="Desfazer">
@@ -231,14 +197,17 @@ function CompactBar({
   )
 }
 
-// Collapsible list of the delimitation steps, with one-click return to past ones.
+// Collapsible list of the delimitation steps, with one-click return to past
+// ones. The active step (3) holds the drawing tools inside its own accordion,
+// so all three steps behave the same: collapse to hide, expand to work.
 function StepsNav({
   ctl,
   method,
   locationCoord,
   onGoToLocation,
   onGoToMethod,
-}: DrawControlsProps) {
+  drawingTools,
+}: DrawControlsProps & { drawingTools: ReactNode }) {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-moss-500">
@@ -264,7 +233,9 @@ function StepsNav({
         summary={instruction(ctl)}
         done={false}
         defaultOpen
-      />
+      >
+        {drawingTools}
+      </StepItem>
     </div>
   )
 }
@@ -276,6 +247,7 @@ function StepItem({
   done,
   defaultOpen = false,
   onReturn,
+  children,
 }: {
   index: number
   name: string
@@ -283,6 +255,7 @@ function StepItem({
   done: boolean
   defaultOpen?: boolean
   onReturn?: () => void
+  children?: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
 
@@ -316,6 +289,9 @@ function StepItem({
               <BackIcon />
               Voltar para esta etapa
             </button>
+          )}
+          {children && (
+            <div className="mt-3 flex flex-col gap-3">{children}</div>
           )}
         </div>
       )}
@@ -423,7 +399,7 @@ function Actions({
   onRequestClear: () => void
 }) {
   return (
-    <div className="mt-auto flex flex-col gap-2 pt-1">
+    <div className="flex flex-col gap-2">
       {!ctl.confirmed && (
         <div className="grid grid-cols-2 gap-2">
           <ToolButton onClick={ctl.undo} disabled={!ctl.canUndo}>
@@ -646,16 +622,6 @@ function ChevronUpIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m18 15-6-6-6 6" />
-    </svg>
-  )
-}
-
-// Distinct from the collapse chevron: double-chevron down = send to the bottom.
-function MinimizeIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m7 7 5 5 5-5" />
-      <path d="m7 13 5 5 5-5" />
     </svg>
   )
 }
