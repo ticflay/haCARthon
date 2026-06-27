@@ -86,3 +86,16 @@ body {
 .leaflet-container {
   font-family: var(--font-sans);
 }
+
+/* While a map tap will add/place a point, show a pin cursor over the map so the
+   affordance is obvious. The SVG data-URI is fully URL-encoded (spaces/`#`),
+   otherwise the value is invalid and the browser falls back to Leaflet's grab
+   (a hand). `!important` beats Leaflet's `.leaflet-grab` rule. */
+.leaflet-container.add-point-cursor,
+.leaflet-container.add-point-cursor .leaflet-grab,
+.leaflet-container.add-point-cursor .leaflet-interactive {
+  cursor:
+    url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='28'%20height='28'%20viewBox='0%200%2024%2024'%20fill='%232d6a4f'%20stroke='%23ffffff'%20stroke-width='2'%20stroke-linejoin='round'%3E%3Cpath%20d='M12%2022s-7-6-7-12a7%207%200%201%201%2014%200c0%206-7%2012-7%2012z'/%3E%3Ccircle%20cx='12'%20cy='10'%20r='2.5'%20fill='%23ffffff'%20stroke='none'/%3E%3C/svg%3E")
+      14 26,
+    crosshair !important;
+}

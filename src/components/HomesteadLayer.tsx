@@ -10,10 +10,12 @@ const EARTH = '#b08968'
 type HomesteadLayerProps = {
   position: LatLng | null
   // The confirmed limit ring; the homestead must stay inside it.
-  limit: LatLng[]
-  onPlace: (coords: LatLng) => void
+  limit?: LatLng[]
+  onPlace?: (coords: LatLng) => void
   // Called when a tap lands outside the limit (nothing is placed).
-  onReject: () => void
+  onReject?: () => void
+  // Read-only: just show the marker (no placing/dragging), e.g. on later steps.
+  readOnly?: boolean
 }
 
 // A house badge inside a 44px finger-friendly hit area, anchored at its center.
@@ -58,13 +60,25 @@ function PlaceOnClick({
  */
 export function HomesteadLayer({
   position,
-  limit,
+  limit = [],
   onPlace,
   onReject,
+  readOnly = false,
 }: HomesteadLayerProps) {
+  // Read-only: just show the marker (no map-tap placing, no dragging).
+  if (readOnly) {
+    return position ? (
+      <Marker position={position} icon={homeIcon()} interactive={false} keyboard={false} />
+    ) : null
+  }
+
   return (
     <>
-      <PlaceOnClick limit={limit} onPlace={onPlace} onReject={onReject} />
+      <PlaceOnClick
+        limit={limit}
+        onPlace={(c) => onPlace?.(c)}
+        onReject={() => onReject?.()}
+      />
       {position && (
         <Marker
           position={position}
@@ -86,7 +100,7 @@ export function HomesteadLayer({
             dragend: (e) => {
               const { lat, lng } = (e.target as L.Marker).getLatLng()
               const p: LatLng = [lat, lng]
-              onPlace(pointInPolygon(p, limit) ? p : nearestPointOnPolygon(p, limit))
+              onPlace?.(pointInPolygon(p, limit) ? p : nearestPointOnPolygon(p, limit))
             },
           }}
         />

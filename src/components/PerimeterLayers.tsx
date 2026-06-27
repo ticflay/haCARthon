@@ -1,8 +1,15 @@
-import { useRef } from 'react'
+import { useState } from 'react'
 import { Polygon, Polyline, Marker, useMapEvents } from 'react-leaflet'
 import L from 'leaflet'
 import type { LatLng } from '../pages/propertyAreaReducer'
-import { edgeLengths, formatLength, midpoint, nearestInsertIndex } from '../lib/geometry'
+import {
+  edgeLengths,
+  formatLength,
+  midpoint,
+  nearestInsertIndex,
+  nearestPointOnPolygon,
+  pointInPolygon,
+} from '../lib/geometry'
 
 // Leaflet path layers take color values, not Tailwind classes. These mirror the
 // palette tokens from src/index.css. The boundary is drawn in white (paper-50)
@@ -11,6 +18,8 @@ import { edgeLengths, formatLength, midpoint, nearestInsertIndex } from '../lib/
 const STROKE = '#f4f1ea' // paper-50
 const CASING = '#1b4332' // forest-900
 const FILL = '#f4f1ea' // paper-50
+
+export type PolygonColors = { stroke: string; casing: string; fill: string }
 
 type PerimeterLayersProps = {
   vertices: LatLng[]
@@ -22,6 +31,13 @@ type PerimeterLayersProps = {
   onSelectVertex: (index: number) => void
   onDragStart: () => void
   onDragVertex: (index: number, coords: LatLng) => void
+  // Optional palette override (e.g. land-cover types); defaults to the white
+  // boundary look.
+  colors?: PolygonColors
+  // Optional containment: vertices may not leave this ring. Taps outside are
+  // rejected (onRejectOutside) and drags snap to the nearest edge.
+  constrainTo?: LatLng[]
+  onRejectOutside?: () => void
 }
 
 // A 44px transparent hit area (touch-friendly) with a centered visible dot.
@@ -31,7 +47,7 @@ function vertexIcon(selected: boolean): L.DivIcon {
     : 'h-3.5 w-3.5 border-2 border-white bg-forest-700'
   return L.divIcon({
     className: '',
-    html: `<span class="flex h-11 w-11 items-center justify-center"><span class="block rounded-full shadow ${dot}"></span></span>`,
+    html: `<span class="flex h-11 w-11 cursor-grab items-center justify-center active:cursor-grabbing"><span class="block rounded-full shadow ${dot}"></span></span>`,
     iconSize: [44, 44],
     iconAnchor: [22, 22],
   })
@@ -102,6 +118,10 @@ function insertableEdges(
  * The drawn boundary as Leaflet layers (rendered inside the persistent map):
  * the polyline/polygon, per-edge length pills, and draggable vertex handles.
  * Adding happens by tapping the map while the ring is open and editable.
+ *
+ * Live drag preview is state-driven: the dragged handle's own `position` prop is
+ * left untouched (so Leaflet's Draggable moves it freely, never fighting a
+ * setLatLng), while the shape and labels redraw from the previewed vertices.
  */
 export function PerimeterLayers({
   vertices,
@@ -113,40 +133,51 @@ export function PerimeterLayers({
   onSelectVertex,
   onDragStart,
   onDragVertex,
+  colors,
+  constrainTo,
+  onRejectOutside,
 }: PerimeterLayersProps) {
-  // The ring auto-closes at 3 points, but tapping the map keeps adding corners
-  // (on the closing edge) — so adding stays available the whole time editing.
-  const canAdd = editable
-  // Refs to the Leaflet layers so a drag can update them imperatively, without
-  // a React re-render (a re-render would reset `positions` and fight Leaflet).
-  const shapeRef = useRef<L.Polyline | L.Polygon | null>(null)
-  const casingRef = useRef<L.Polyline | L.Polygon | null>(null)
-  const edgeRefs = useRef<(L.Marker | null)[]>([])
-  const insertRefs = useRef<(L.Marker | null)[]>([])
+  const stroke = colors?.stroke ?? STROKE
+  const casing = colors?.casing ?? CASING
+  const fill = colors?.fill ?? FILL
 
-  // Live-update the shape (and its casing), edge labels and the midpoint
-  // handles as a vertex is dragged, so everything tracks the outline before
-  // dropping. State is committed on dragend.
-  function previewDrag(index: number, coords: LatLng) {
-    const next = vertices.map((v, i) => (i === index ? coords : v))
-    shapeRef.current?.setLatLngs(next)
-    casingRef.current?.setLatLngs(next)
-    labelledEdges(next, closed).forEach((edge, i) => {
-      const marker = edgeRefs.current[i]
-      if (!marker) return
-      marker.setLatLng(edge.mid)
-      marker.setIcon(edgeLabelIcon(edge.text))
-    })
-    insertableEdges(next, closed).forEach((edge, i) => {
-      insertRefs.current[i]?.setLatLng(edge.mid)
-    })
+  // In-progress vertex move (drives the live shape preview). A midpoint drag is
+  // NOT tracked in state: re-rendering mid-drag would recompute the ghost's
+  // position (a fresh array) and react-leaflet would yank it back, fighting the
+  // drag. So the midpoint just commits the new corner on release.
+  const [vertexDrag, setVertexDrag] = useState<{
+    index: number
+    coords: LatLng
+  } | null>(null)
+
+  // Keep a point inside the optional containment ring: returns it unchanged when
+  // inside (or unconstrained), otherwise the nearest point on the boundary.
+  function clamp(coords: LatLng): LatLng {
+    if (!constrainTo || constrainTo.length < 3) return coords
+    return pointInPolygon(coords, constrainTo)
+      ? coords
+      : nearestPointOnPolygon(coords, constrainTo)
   }
 
-  // Tapping the map adds a corner. While still an open line (< 3 points) it's
-  // appended in drawing order; once the ring is closed the new point is spliced
-  // into the edge nearest the tap, so it lands between its closest neighbours
-  // instead of dangling off the last vertex.
+  function isInside(coords: LatLng): boolean {
+    if (!constrainTo || constrainTo.length < 3) return true
+    return pointInPolygon(coords, constrainTo)
+  }
+
+  // The vertices to draw the shape/labels from, with any in-progress vertex drag
+  // applied so the outline tracks the handle live.
+  const shapeVertices = vertexDrag
+    ? vertices.map((v, i) => (i === vertexDrag.index ? vertexDrag.coords : v))
+    : vertices
+
+  const canAdd = editable
+
   function handleMapClick(coords: LatLng) {
+    // Containment: a tap outside the allowed ring adds nothing (with a hint).
+    if (!isInside(coords)) {
+      onRejectOutside?.()
+      return
+    }
     if (closed) {
       onInsertVertex(nearestInsertIndex(vertices, coords, closed), coords)
     } else {
@@ -154,74 +185,48 @@ export function PerimeterLayers({
     }
   }
 
-  // Live-update the shape while a ghost midpoint is dragged: splice the dragged
-  // position into the ring at `insertAt` so the outline shows the new corner
-  // forming. State is committed (a single INSERT) on dragend, which re-renders
-  // the real vertex and the fresh midpoints on either side.
-  function previewInsert(insertAt: number, coords: LatLng) {
-    const next = [...vertices]
-    next.splice(insertAt, 0, coords)
-    shapeRef.current?.setLatLngs(next)
-    casingRef.current?.setLatLngs(next)
-  }
-
   return (
     <>
       {canAdd && <AddOnClick onAdd={handleMapClick} />}
 
-      {/* Shape: filled polygon once closed, open polyline while drawing. Each
-          is drawn twice — a wider dark casing underneath, the ocre line on top —
-          for contrast on any background. Non-interactive so map taps still reach
+      {/* Shape: filled polygon once closed, open polyline while drawing. Each is
+          drawn twice — a wider dark casing underneath, the line on top — for
+          contrast on any background. Non-interactive so map taps still reach
           AddOnClick (and the insert/vertex handles). */}
-      {vertices.length >= 3 ? (
+      {shapeVertices.length >= 3 ? (
         <>
           <Polygon
-            ref={(l) => {
-              casingRef.current = l
-            }}
-            positions={vertices}
+            positions={shapeVertices}
             interactive={false}
-            pathOptions={{ color: CASING, weight: 7, fill: false }}
+            pathOptions={{ color: casing, weight: 7, fill: false }}
           />
           <Polygon
-            ref={(l) => {
-              shapeRef.current = l
-            }}
-            positions={vertices}
+            positions={shapeVertices}
             interactive={false}
-            pathOptions={{ color: STROKE, weight: 3.5, fillColor: FILL, fillOpacity: 0.25 }}
+            pathOptions={{ color: stroke, weight: 3.5, fillColor: fill, fillOpacity: 0.25 }}
           />
         </>
       ) : (
-        vertices.length >= 2 && (
+        shapeVertices.length >= 2 && (
           <>
             <Polyline
-              ref={(l) => {
-                casingRef.current = l
-              }}
-              positions={vertices}
+              positions={shapeVertices}
               interactive={false}
-              pathOptions={{ color: CASING, weight: 7 }}
+              pathOptions={{ color: casing, weight: 7 }}
             />
             <Polyline
-              ref={(l) => {
-                shapeRef.current = l
-              }}
-              positions={vertices}
+              positions={shapeVertices}
               interactive={false}
-              pathOptions={{ color: STROKE, weight: 3.5 }}
+              pathOptions={{ color: stroke, weight: 3.5 }}
             />
           </>
         )
       )}
 
-      {/* Per-edge length labels. */}
-      {labelledEdges(vertices, closed).map((edge, i) => (
+      {/* Per-edge length labels (follow the previewed shape). */}
+      {labelledEdges(shapeVertices, closed).map((edge, i) => (
         <Marker
           key={`edge-${i}`}
-          ref={(m) => {
-            edgeRefs.current[i] = m
-          }}
           position={edge.mid}
           icon={edgeLabelIcon(edge.text)}
           interactive={false}
@@ -229,60 +234,52 @@ export function PerimeterLayers({
         />
       ))}
 
-      {/* Ghost midpoint handles: a faint dot at each edge midpoint. Dragging one
-          splits that edge into a real corner (committed once, on release), and
-          new midpoints appear on either side. */}
+      {/* Ghost midpoint handles: dragging one splits that edge into a real corner
+          (committed once, on release). */}
       {editable &&
-        insertableEdges(vertices, closed).map((edge, i) => (
+        insertableEdges(shapeVertices, closed).map((edge) => (
           <Marker
             key={`insert-${edge.insertAt}`}
-            ref={(m) => {
-              insertRefs.current[i] = m
-            }}
             position={edge.mid}
             icon={midpointIcon()}
             draggable
             keyboard={false}
             eventHandlers={{
-              drag: (e) => {
-                const { lat, lng } = (e.target as L.Marker).getLatLng()
-                previewInsert(edge.insertAt, [lat, lng])
-              },
+              // No state update during the drag — Leaflet owns the ghost's
+              // motion; the new corner is committed on release.
               dragend: (e) => {
                 const { lat, lng } = (e.target as L.Marker).getLatLng()
-                onInsertVertex(edge.insertAt, [lat, lng])
+                onInsertVertex(edge.insertAt, clamp([lat, lng]))
               },
             }}
           />
         ))}
 
-      {/* Vertex handles: draggable to move, tap to select. Hidden once the
-          perimeter is confirmed, so the boundary reads as finalized — just the
-          outline. They return when the user taps "Editar limite". */}
+      {/* Vertex handles: draggable to move, tap to select. The dragged handle's
+          position prop is left at its original spot during the drag so Leaflet's
+          Draggable owns the motion; the shape follows via state. */}
       {editable &&
         vertices.map((vertex, i) => (
-        <Marker
-          key={`vertex-${i}`}
-          position={vertex}
-          icon={vertexIcon(selectedIndex === i)}
-          draggable={editable}
-          eventHandlers={{
-            click: () => onSelectVertex(i),
-            // Snapshot once for undo at the start of the drag.
-            dragstart: () => onDragStart(),
-            // Update the shape/labels live (imperatively, no re-render)...
-            drag: (e) => {
-              const { lat, lng } = (e.target as L.Marker).getLatLng()
-              previewDrag(i, [lat, lng])
-            },
-            // ...and commit the new vertex to state on release.
-            dragend: (e) => {
-              const { lat, lng } = (e.target as L.Marker).getLatLng()
-              onDragVertex(i, [lat, lng])
-            },
-          }}
-        />
-      ))}
+          <Marker
+            key={`vertex-${i}`}
+            position={vertex}
+            icon={vertexIcon(selectedIndex === i)}
+            draggable
+            eventHandlers={{
+              click: () => onSelectVertex(i),
+              dragstart: () => onDragStart(),
+              drag: (e) => {
+                const { lat, lng } = (e.target as L.Marker).getLatLng()
+                setVertexDrag({ index: i, coords: [lat, lng] })
+              },
+              dragend: (e) => {
+                const { lat, lng } = (e.target as L.Marker).getLatLng()
+                setVertexDrag(null)
+                onDragVertex(i, clamp([lat, lng]))
+              },
+            }}
+          />
+        ))}
     </>
   )
 }

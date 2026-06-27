@@ -6,8 +6,13 @@ type StepPanelShellProps = {
   title: string // e.g. "Sede do imóvel"
   // Primary action buttons shown while the mobile sheet is collapsed (the focus).
   compactActions: ReactNode
-  // Opens the step's explanation popup (the "?" on the compact bar).
-  onOpenInfo: () => void
+  // Opens the step's explanation popup (the "i" on the compact bar). Omit to
+  // hide the button (e.g. the review summary has no explanation).
+  onOpenInfo?: () => void
+  // Optional controlled state for the mobile sheet (so a compact action can
+  // expand it). Falls back to internal state when omitted.
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   // The full panel content (the vertical stepper + body), shown in the desktop
   // sidebar and in the expanded mobile sheet.
   children: ReactNode
@@ -24,10 +29,18 @@ export function StepPanelShell({
   title,
   compactActions,
   onOpenInfo,
+  open: controlledOpen,
+  onOpenChange,
   children,
 }: StepPanelShellProps) {
-  // Mobile-first: the sheet starts collapsed (the map is the focus).
-  const [open, setOpen] = useState(false)
+  // Mobile-first: the sheet starts collapsed (the map is the focus). Controllable
+  // so a compact action (e.g. "copy") can expand it.
+  const [internalOpen, setInternalOpen] = useState(false)
+  const open = controlledOpen ?? internalOpen
+  const setOpen = (next: boolean) => {
+    if (onOpenChange) onOpenChange(next)
+    else setInternalOpen(next)
+  }
 
   return (
     <>
@@ -70,14 +83,16 @@ export function StepPanelShell({
                 <span className="min-w-0 flex-1 truncate font-display text-sm font-semibold text-forest-900">
                   {title}
                 </span>
-                <button
-                  type="button"
-                  onClick={onOpenInfo}
-                  aria-label="O que é esta etapa?"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-forest-600/30 font-serif text-[14px] font-semibold italic text-forest-700 transition hover:bg-forest-600/10 active:scale-95"
-                >
-                  i
-                </button>
+                {onOpenInfo && (
+                  <button
+                    type="button"
+                    onClick={onOpenInfo}
+                    aria-label="O que é esta etapa?"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-forest-600/30 font-serif text-[14px] font-semibold italic text-forest-700 transition hover:bg-forest-600/10 active:scale-95"
+                  >
+                    i
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setOpen(true)}

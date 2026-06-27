@@ -13,11 +13,14 @@ import { WalkTrackLayer } from '../components/WalkTrackLayer'
 import { HomesteadLayer } from '../components/HomesteadLayer'
 import { SedeControls } from '../components/SedeControls'
 import { CoberturaControls } from '../components/CoberturaControls'
+import { LandCoverLayers } from '../components/LandCoverLayers'
+import { ReviewPanel } from '../components/ReviewPanel'
 import { StepInfoPopup } from '../components/StepInfoPopup'
 import { useGeolocation } from '../hooks/useGeolocation'
 import { usePerimeter } from '../hooks/usePerimeter'
 import { useWalkTracking } from '../hooks/useWalkTracking'
 import { useCurrentPosition } from '../hooks/useCurrentPosition'
+import { useLandCover } from '../hooks/useLandCover'
 import {
   BRAZIL_CENTER,
   initialState,
@@ -30,12 +33,14 @@ import {
   pointInPolygon,
   simplifyPath,
 } from '../lib/geometry'
+import { COVER_TYPES } from '../lib/coverTypes'
 import {
   clearDraft,
   createDraft,
   loadDraft,
   updateDraftActiveStep,
   updateDraftHomestead,
+  updateDraftLandCover,
   updateDraftLocation,
   updateDraftMethod,
   updateDraftPerimeter,
@@ -70,8 +75,26 @@ const STEP_INFO: Record<Step, { title: string; description: string }> = {
   cobertura: {
     title: 'Cobertura do solo',
     description:
-      'Aqui você marca como a terra é usada dentro do imóvel: área consolidada (roça, pasto, casas e benfeitorias), vegetação nativa em pé e áreas de pousio (em descanso).',
+      'Marque como a terra é usada dentro do imóvel. Escolha o tipo e desenhe a área no mapa (ou copie uma forma). Veja o que é cada tipo:',
   },
+}
+
+// Per-type explanations shown in the cobertura info popup.
+const COVER_INFO_ITEMS = COVER_TYPES.map((t) => ({
+  color: t.color,
+  label: t.label,
+  text: t.description,
+}))
+
+// Persisted preference: once the user opts out, intros never auto-open again.
+const HIDE_INTROS_KEY = 'hacarthon-geo:hide-step-intros'
+
+function loadHideIntros(): boolean {
+  try {
+    return localStorage.getItem(HIDE_INTROS_KEY) === '1'
+  } catch {
+    return false
+  }
 }
 
 // Douglas–Peucker tolerance (meters) used to turn a walked route into perimeter
@@ -156,8 +179,24 @@ export function PropertyAreaPage() {
   const [homestead, setHomestead] = useState<LatLng | null>(
     () => loadDraft()?.homestead ?? null,
   )
-  // The step whose explanation popup is open (via the "?"); null when closed.
+  // The step whose explanation popup is open (via the "i"); null when closed.
   const [infoStep, setInfoStep] = useState<Step | null>(null)
+  // Steps whose intro popup already auto-opened (mobile only), so it shows once.
+  const seenIntros = useRef<Set<Step>>(new Set())
+  // Persisted opt-out: when true, intros never auto-open (the "i" still works).
+  // Toggled by the checkbox in the info popup, any time.
+  const [hideIntros, setHideIntros] = useState(loadHideIntros)
+  function setHideIntrosPref(checked: boolean) {
+    setHideIntros(checked)
+    try {
+      if (checked) localStorage.setItem(HIDE_INTROS_KEY, '1')
+      else localStorage.removeItem(HIDE_INTROS_KEY)
+    } catch {
+      // Storage unavailable — at least applies for this session.
+    }
+  }
+  // After cobertura, a read-only review/summary (placeholder).
+  const [reviewing, setReviewing] = useState(false)
   // A short, gentle hint shown over the map (e.g. tapping outside the limit).
   const [notice, setNotice] = useState<string | null>(null)
   const noticeTimer = useRef<number | null>(null)
@@ -181,6 +220,10 @@ export function PropertyAreaPage() {
   // screen is active so the live position shows before "Iniciar".
   const walkCtl = useWalkTracking(draft?.walkTrack ?? null, walkScreenActive)
   const liveTrack = walkCtl.track
+
+  // The land-cover polygons, seeded from a restored draft.
+  const landCoverCtl = useLandCover(draft?.landCover ?? [])
+  const coverPolygons = landCoverCtl.polygons
 
   // Live "you are here" blue dot, shown in the drawing editor (permission
   // granted). Skipped during the walk — the walk has its own live marker — and
@@ -209,6 +252,14 @@ export function PropertyAreaPage() {
     if (!stored || sameTrack(stored.walkTrack, liveTrack)) return
     updateDraftWalkTrack(stored, liveTrack)
   }, [liveTrack])
+
+  // Autosave the committed land-cover polygons (same store-direct pattern).
+  useEffect(() => {
+    const stored = loadDraft()
+    if (!stored) return
+    if (JSON.stringify(stored.landCover) === JSON.stringify(coverPolygons)) return
+    updateDraftLandCover(stored, coverPolygons)
+  }, [coverPolygons])
 
   const { request } = useGeolocation({
     onSuccess: (coords) => {
@@ -390,13 +441,42 @@ export function PropertyAreaPage() {
   function continueDraft() {
     setResumePending(false)
     setDelimitationStarted(true)
+    // Resuming straight into cobertura with no areas yet: start drawing.
+    if (
+      activeStep === 'cobertura' &&
+      !landCoverCtl.isEditing &&
+      landCoverCtl.polygons.length === 0
+    ) {
+      landCoverCtl.startNew('consolidada')
+    }
+  }
+
+  // On mobile, auto-open a step's explanation the first time it's entered (the
+  // panel stays action-led; desktop shows the explanation inline instead).
+  function maybeIntroOnMobile(step: Step) {
+    if (hideIntros || seenIntros.current.has(step)) return
+    const isMobile = globalThis.matchMedia?.('(max-width: 767px)').matches
+    if (!isMobile) return
+    seenIntros.current.add(step)
+    setInfoStep(step)
   }
 
   // Move between boundary steps, persisting the choice (offline-first).
   function goToStep(step: Step) {
     setActiveStep(step)
+    setReviewing(false)
+    // First time in cobertura (no areas yet) lands straight in drawing the
+    // mandatory consolidada; returning with areas opens the calm list.
+    if (
+      step === 'cobertura' &&
+      !landCoverCtl.isEditing &&
+      landCoverCtl.polygons.length === 0
+    ) {
+      landCoverCtl.startNew('consolidada')
+    }
     const stored = loadDraft()
     if (stored) updateDraftActiveStep(stored, step)
+    maybeIntroOnMobile(step)
   }
 
   // Place / move the homestead. The layer already constrained `coords` to inside
@@ -443,8 +523,10 @@ export function PropertyAreaPage() {
     setDelimitationStarted(false)
     setActiveStep('limite')
     setHomestead(null)
+    setReviewing(false)
     perimeterCtl.reset(null)
     walkCtl.reset(null)
+    landCoverCtl.reset([])
   }
 
   const isSearching = state.status === 'searching'
@@ -470,6 +552,30 @@ export function PropertyAreaPage() {
   // step navigation is never a dead end.
   const coberturaActive = inBoundary && activeStep === 'cobertura'
   const limitVertices = livePerimeter?.vertices ?? []
+
+  // Map taps add/place a point here → show the pin cursor and a hint. Suppressed
+  // while the location helper navigates the map.
+  const addingPolygonPoint =
+    !locationHelperOpen &&
+    ((editorActive && perimeterCtl.editable) ||
+      (coberturaActive && !reviewing && landCoverCtl.isEditing))
+  const addPointMode =
+    !locationHelperOpen && (addingPolygonPoint || sedeActive)
+  function addPointHint(): string | null {
+    if (locationHelperOpen) return null
+    if (sedeActive) return 'Clique para posicionar a sede'
+    if (editorActive && perimeterCtl.editable) {
+      return perimeterCtl.vertices.length === 0
+        ? 'Clique para posicionar o primeiro ponto'
+        : 'Clique para adicionar um ponto'
+    }
+    if (coberturaActive && landCoverCtl.isEditing) {
+      return landCoverCtl.editor.vertices.length === 0
+        ? 'Clique para posicionar o primeiro ponto'
+        : 'Clique para adicionar um ponto'
+    }
+    return null
+  }
   // Sede is mandatory: advancing needs a homestead that sits inside the limit
   // (re-checked here so a later limit shrink also gates the step).
   const canAdvanceSede =
@@ -480,6 +586,14 @@ export function PropertyAreaPage() {
   const completedSteps: Step[] = []
   if (perimeterCtl.confirmed) completedSteps.push('limite')
   if (canAdvanceSede) completedSteps.push('sede')
+  // Cobertura is done when the mandatory consolidada exists and nothing sits
+  // outside the (possibly reduced) limit.
+  const coberturaValid =
+    coverPolygons.some((p) => p.type === 'consolidada') &&
+    coverPolygons.every((p) =>
+      p.vertices.every((v) => pointInPolygon(v, limitVertices)),
+    )
+  if (coberturaValid) completedSteps.push('cobertura')
 
   // Confirming the perimeter advances to the Sede step automatically.
   function confirmPerimeter() {
@@ -490,7 +604,7 @@ export function PropertyAreaPage() {
   // The shared blue "you are here" dot, sourced from the ambient watch while
   // drawing and from the walk's own live position while walking — same pin.
   function currentLocationDot(): { position: LatLng; accuracy: number | null } | null {
-    if (editorActive || sedeActive) return liveLocation
+    if (editorActive || sedeActive || coberturaActive) return liveLocation
     if (walkRecordingActive && walkCtl.currentPosition)
       return { position: walkCtl.currentPosition, accuracy: walkCtl.lastAccuracy }
     return null
@@ -515,6 +629,10 @@ export function PropertyAreaPage() {
       const points = [...limitVertices]
       if (homestead) points.push(homestead)
       if (points.length > 0) return points
+      return state.marker ? [state.marker] : null
+    }
+    if (coberturaActive) {
+      if (limitVertices.length > 0) return limitVertices
       return state.marker ? [state.marker] : null
     }
     return null
@@ -581,6 +699,8 @@ export function PropertyAreaPage() {
             expanded={expanded}
             onToggleExpand={toggleExpanded}
             recenterTarget={recenterTarget()}
+            addPointMode={addPointMode}
+            addPointHint={addPointHint()}
           >
             {editorActive && (
               <PerimeterLayers
@@ -599,7 +719,7 @@ export function PropertyAreaPage() {
             )}
             {/* Sede step: the confirmed limit as a static, read-only outline
                 under the draggable house marker. */}
-            {(sedeActive || coberturaActive) && limitVertices.length >= 3 && (
+            {sedeActive && limitVertices.length >= 3 && (
               <PerimeterLayers
                 vertices={limitVertices}
                 closed
@@ -620,7 +740,27 @@ export function PropertyAreaPage() {
                 onReject={() =>
                   showNotice('A sede precisa ficar dentro do limite do imóvel.')
                 }
+                // Freeze placement while the location helper navigates the map.
+                readOnly={locationHelperOpen}
               />
+            )}
+
+            {/* Cobertura step (and the review summary): limit outline + colored
+                cover polygons + the active editable polygon (limit-constrained). */}
+            {(coberturaActive || reviewing) && (
+              <LandCoverLayers
+                limit={limitVertices}
+                ctl={landCoverCtl}
+                onRejectOutside={() =>
+                  showNotice('A área não pode passar do limite do imóvel.')
+                }
+                // Freeze editing in review and while the location helper is open.
+                frozen={reviewing || locationHelperOpen}
+              />
+            )}
+            {/* Keep the homestead visible (read-only) on the later steps. */}
+            {(coberturaActive || reviewing) && homestead && (
+              <HomesteadLayer position={homestead} readOnly />
             )}
             {walkRecordingActive && <WalkTrackLayer path={walkCtl.path} />}
             {locationDot && (
@@ -712,8 +852,9 @@ export function PropertyAreaPage() {
           />
         )}
 
-        {/* Boundary screen — manual editor (always the home; walk is an action). */}
-        {editorActive && (
+        {/* Boundary screen — manual editor (always the home; walk is an action).
+            Hidden while the location helper is open so they don't overlap. */}
+        {editorActive && !locationHelperOpen && (
           <DrawControls
             ctl={perimeterCtl}
             method={method}
@@ -728,7 +869,7 @@ export function PropertyAreaPage() {
         )}
 
         {/* Boundary screen — homestead ("sede") step. */}
-        {sedeActive && (
+        {sedeActive && !locationHelperOpen && (
           <SedeControls
             homestead={homestead}
             onRemove={removeHomestead}
@@ -741,20 +882,36 @@ export function PropertyAreaPage() {
           />
         )}
 
-        {/* Boundary screen — land-cover step (placeholder until implemented). */}
-        {coberturaActive && (
+        {/* Boundary screen — land-cover step. */}
+        {coberturaActive && !reviewing && !locationHelperOpen && (
           <CoberturaControls
+            ctl={landCoverCtl}
+            limit={limitVertices}
             onBack={() => goToStep('sede')}
+            onAdvance={() => setReviewing(true)}
+            canAdvance={coberturaValid}
             completedSteps={completedSteps}
             onGoToStep={goToStep}
             onOpenInfo={() => setInfoStep('cobertura')}
           />
         )}
 
+        {/* Review / summary (placeholder), reached by advancing from cobertura. */}
+        {reviewing && !locationHelperOpen && (
+          <ReviewPanel
+            limit={limitVertices}
+            homestead={homestead}
+            coverPolygons={coverPolygons}
+            onBack={() => setReviewing(false)}
+          />
+        )}
+
         {/* Navigation helper: reopen the location card to search / relocate the
-            map view while drawing. Top-left of the map (offset past the desktop
-            sidebar). Draw mode only — the walk follows the live GPS position. */}
-        {editorActive && !locationHelperOpen && (
+            map view. Available on every boundary step (not while walking — the
+            walk follows the live GPS position). Top-left, offset past the
+            desktop sidebar. */}
+        {(editorActive || sedeActive || coberturaActive || reviewing) &&
+          !locationHelperOpen && (
           <button
             type="button"
             onClick={() => setLocationHelperOpen(true)}
@@ -780,8 +937,20 @@ export function PropertyAreaPage() {
           <StepInfoPopup
             title={STEP_INFO[infoStep].title}
             description={STEP_INFO[infoStep].description}
+            items={infoStep === 'cobertura' ? COVER_INFO_ITEMS : undefined}
             onClose={() => setInfoStep(null)}
+            dontShowAgain={hideIntros}
+            onToggleDontShowAgain={setHideIntrosPref}
           />
+        )}
+
+        {/* Mobile: a fixed hint below the top controls (no hover cursor on
+            touch). Desktop uses the follow-cursor hint inside the map instead. */}
+        {addPointHint() && !notice && (
+          <div className="pointer-events-none absolute left-1/2 top-16 z-1000 flex max-w-[88%] -translate-x-1/2 items-center gap-1.5 rounded-full bg-forest-900/85 px-3.5 py-1.5 text-center text-[13px] font-medium text-paper-50 shadow-lg backdrop-blur animate-sheet-in md:hidden">
+            <PinHintIcon />
+            {addPointHint()}
+          </div>
         )}
 
         {/* Gentle, transient hint over the map (e.g. tap outside the limit). */}
@@ -874,6 +1043,25 @@ function CheckIcon() {
       aria-hidden="true"
     >
       <path d="M20 6 9 17l-5-5" />
+    </svg>
+  )
+}
+
+function PinHintIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z" />
+      <circle cx="12" cy="11" r="2" />
     </svg>
   )
 }

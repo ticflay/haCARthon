@@ -62,8 +62,25 @@ type PropertyMapProps = {
   onToggleExpand?: () => void
   /** Points to frame with the "Voltar à área" control. Omit/empty to hide it. */
   recenterTarget?: LatLng[] | null
+  /** When true, a tap adds a point — the map shows a pin cursor. */
+  addPointMode?: boolean
+  /** Hint that follows the cursor while adding a point (desktop hover). */
+  addPointHint?: string | null
   /** Extra Leaflet layers rendered inside the map (e.g. the perimeter). */
   children?: ReactNode
+}
+
+// Tracks the cursor's pixel position over the map (for the follow-cursor hint).
+function CursorTracker({
+  onMove,
+}: {
+  onMove: (p: { x: number; y: number } | null) => void
+}) {
+  useMapEvents({
+    mousemove: (e) => onMove({ x: e.containerPoint.x, y: e.containerPoint.y }),
+    mouseout: () => onMove(null),
+  })
+  return null
 }
 
 // Lifts the Leaflet map instance up to the component so controls outside the
@@ -209,10 +226,13 @@ export function PropertyMap({
   expanded = false,
   onToggleExpand,
   recenterTarget,
+  addPointMode = false,
+  addPointHint,
   children,
 }: PropertyMapProps) {
   const [layer, setLayer] = useState<LayerId>('satellite')
   const [map, setMap] = useState<L.Map | null>(null)
+  const [cursorPt, setCursorPt] = useState<{ x: number; y: number } | null>(null)
   const tiles = LAYERS[layer]
 
   const canRecenter = Boolean(map && recenterTarget && recenterTarget.length > 0)
@@ -234,7 +254,7 @@ export function PropertyMap({
         center={initialCenter}
         zoom={initialZoom}
         maxZoom={21}
-        className="h-full w-full"
+        className={`h-full w-full${addPointMode ? ' add-point-cursor' : ''}`}
         zoomControl={false}
       >
         {/* key forces a clean swap when the source changes. maxNativeZoom caps
@@ -270,9 +290,24 @@ export function PropertyMap({
         <FlyTo target={flyTo} zoom={flyToZoom} />
         {onPickLocation && <LocationPicker onPick={onPickLocation} />}
         {onMove && <MoveReporter onMove={onMove} />}
+        {addPointHint && <CursorTracker onMove={setCursorPt} />}
         <InvalidateOnResize trigger={expanded} />
         {children}
       </MapContainer>
+
+      {/* Follow-cursor hint while a click will add a point (desktop hover). */}
+      {addPointHint && cursorPt && (
+        <div
+          className="pointer-events-none absolute z-1000 whitespace-nowrap rounded-md bg-forest-900/85 px-2.5 py-1 text-[12px] font-medium text-paper-50 shadow-lg backdrop-blur"
+          style={{
+            left: cursorPt.x,
+            top: cursorPt.y,
+            transform: 'translate(-50%, 16px)',
+          }}
+        >
+          {addPointHint}
+        </div>
+      )}
 
       {/* View controls, top-right */}
       <div className="absolute right-3 top-3 z-1000 flex items-center gap-2">
