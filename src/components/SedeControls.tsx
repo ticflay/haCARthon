@@ -63,6 +63,12 @@ function SedeBody({
 }: Omit<SedeControlsProps, 'completedSteps' | 'onGoToStep' | 'onOpenInfo'>) {
   return (
     <div className="flex flex-col gap-4">
+      {/* Inline explanation — desktop only; on mobile it lives in the "i" popup. */}
+      <p className="hidden text-[13px] leading-relaxed text-ink-600 md:block">
+        A sede é o ponto principal do imóvel: a casa, o galpão ou a entrada da
+        propriedade. Toque no mapa, dentro do limite, para marcar onde fica.
+      </p>
+
       {homestead ? (
         <div className="flex items-center gap-3 rounded-xl bg-forest-600/8 p-3">
           <HomeBadge />

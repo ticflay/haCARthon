@@ -46,7 +46,13 @@ export function CoberturaControls({
         onOpenInfo={onOpenInfo}
       >
         <div className="flex flex-col gap-4">
-          <p className="text-[13px] leading-relaxed text-ink-600">
+          {/* Inline explanation — desktop only; on mobile it lives in the popup. */}
+          <p className="hidden text-[13px] leading-relaxed text-ink-600 md:block">
+            Aqui você vai marcar como a terra é usada dentro do imóvel (área
+            consolidada, vegetação nativa, pousio). Esta etapa está em
+            construção.
+          </p>
+          <p className="text-[13px] leading-relaxed text-ink-600 md:hidden">
             Esta etapa está em construção.
           </p>
           <BackButton onBack={onBack} />

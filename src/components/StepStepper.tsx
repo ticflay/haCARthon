@@ -64,7 +64,7 @@ export function StepStepper({
                 </span>
                 {onOpenInfo && <InfoButton onClick={onOpenInfo} />}
                 <span className="text-[11px] text-ink-600">
-                  {index + 1} de {STEPS.length}
+                  Etapa {index + 1} de {STEPS.length}
                 </span>
               </div>
               <div className="border-t border-paper-100 px-3 py-3">{children}</div>
@@ -102,14 +102,15 @@ export function StepStepper({
   )
 }
 
-// Small "?" that opens the step's explanation.
+// Small "i" that opens the step's explanation. Mobile only — on desktop the
+// explanation stays inline in the sidebar (so the "i" is hidden at md+).
 function InfoButton({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-label="O que é esta etapa?"
-      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-forest-600/30 font-serif text-[13px] font-semibold italic text-forest-700 transition hover:bg-forest-600/10 active:scale-95"
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-forest-600/30 font-serif text-[13px] font-semibold italic text-forest-700 transition hover:bg-forest-600/10 active:scale-95 md:hidden"
     >
       i
     </button>
