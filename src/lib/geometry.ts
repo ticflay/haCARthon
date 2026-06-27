@@ -106,6 +106,56 @@ export function nearestInsertIndex(
   return insertAt
 }
 
+// Whether `point` lies inside the polygon `ring`, by ray casting. Treats
+// [lat,lng] as planar (x = lng, y = lat) — accurate at field scale. Points
+// exactly on an edge may read either way; that's fine for the in/out gate.
+export function pointInPolygon(point: LatLng, ring: LatLng[]): boolean {
+  if (ring.length < 3) return false
+  const x = point[1]
+  const y = point[0]
+  let inside = false
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][1]
+    const yi = ring[i][0]
+    const xj = ring[j][1]
+    const yj = ring[j][0]
+    const crosses =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi
+    if (crosses) inside = !inside
+  }
+  return inside
+}
+
+// The closest point to `p` on the segment `a`–`b`, returned as [lat,lng]. The
+// projection is computed in local planar meters (relative to `a`) and the result
+// interpolated linearly in lat/lng — visually exact at field scale.
+function closestPointOnSegment(p: LatLng, a: LatLng, b: LatLng): LatLng {
+  const [px, py] = localXY(p, a)
+  const [bx, by] = localXY(b, a)
+  const segLen2 = bx * bx + by * by
+  if (segLen2 === 0) return a
+  const t = Math.max(0, Math.min(1, (px * bx + py * by) / segLen2))
+  return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+}
+
+// The point on the polygon's boundary (its closing ring) nearest to `point`.
+// Used to "clamp" a dragged marker back onto the limit when it leaves the area.
+export function nearestPointOnPolygon(point: LatLng, ring: LatLng[]): LatLng {
+  if (ring.length === 0) return point
+  if (ring.length === 1) return ring[0]
+  let best = ring[0]
+  let bestDist = Infinity
+  for (let i = 0; i < ring.length; i++) {
+    const proj = closestPointOnSegment(point, ring[i], ring[(i + 1) % ring.length])
+    const d = haversineMeters(point, proj)
+    if (d < bestDist) {
+      bestDist = d
+      best = proj
+    }
+  }
+  return best
+}
+
 // Ramer–Douglas–Peucker: drops points that lie within `toleranceMeters` of the
 // line between the kept neighbours. Endpoints are always kept.
 function rdp(points: LatLng[], toleranceMeters: number): LatLng[] {

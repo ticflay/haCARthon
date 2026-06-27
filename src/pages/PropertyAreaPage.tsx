@@ -2,16 +2,22 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { AppHeader } from '../components/AppHeader'
 import { StepProgress } from '../components/StepProgress'
 import { PropertyMap } from '../components/PropertyMap'
-import { LocationCard } from '../components/LocationCard'
+import { LocationCard, LocationHelperCard } from '../components/LocationCard'
 import { PlaceSearch } from '../components/PlaceSearch'
 import { StartChoice, type LocationPermission } from '../components/StartChoice'
 import { PerimeterLayers } from '../components/PerimeterLayers'
+import { CurrentLocationLayer } from '../components/CurrentLocationLayer'
 import { DrawControls } from '../components/DrawControls'
 import { WalkControls } from '../components/WalkControls'
 import { WalkTrackLayer } from '../components/WalkTrackLayer'
+import { HomesteadLayer } from '../components/HomesteadLayer'
+import { SedeControls } from '../components/SedeControls'
+import { CoberturaControls } from '../components/CoberturaControls'
+import { StepInfoPopup } from '../components/StepInfoPopup'
 import { useGeolocation } from '../hooks/useGeolocation'
 import { usePerimeter } from '../hooks/usePerimeter'
 import { useWalkTracking } from '../hooks/useWalkTracking'
+import { useCurrentPosition } from '../hooks/useCurrentPosition'
 import {
   BRAZIL_CENTER,
   initialState,
@@ -19,11 +25,17 @@ import {
   type LatLng,
   type State,
 } from './propertyAreaReducer'
-import { haversineMeters, simplifyPath } from '../lib/geometry'
+import {
+  haversineMeters,
+  pointInPolygon,
+  simplifyPath,
+} from '../lib/geometry'
 import {
   clearDraft,
   createDraft,
   loadDraft,
+  updateDraftActiveStep,
+  updateDraftHomestead,
   updateDraftLocation,
   updateDraftMethod,
   updateDraftPerimeter,
@@ -32,10 +44,35 @@ import {
   type DelimitationMethod,
   type DraftLocation,
   type Perimeter,
+  type Step,
   type WalkTrack,
 } from '../lib/delimitationDraft'
 
 const FLY_TO_ZOOM = 16
+
+// No-op for the read-only PerimeterLayers callbacks (sede step shows the limit
+// as a static outline — no editing).
+const noop = () => {}
+
+// Plain-language explanation of each step, shown in the info popup ("?"), so the
+// panels can stay action-led (especially the collapsed mobile sheet).
+const STEP_INFO: Record<Step, { title: string; description: string }> = {
+  limite: {
+    title: 'Limite do imóvel',
+    description:
+      'O limite é o contorno de toda a propriedade. Desenhe tocando no mapa para marcar os cantos, ou caminhe pela borda com o celular. Você pode arrastar e ajustar os pontos depois.',
+  },
+  sede: {
+    title: 'Sede do imóvel',
+    description:
+      'A sede é o ponto principal do imóvel: a casa, o galpão ou a entrada da propriedade. Toque no mapa, dentro do limite, para marcar onde fica.',
+  },
+  cobertura: {
+    title: 'Cobertura do solo',
+    description:
+      'Aqui você marca como a terra é usada dentro do imóvel: área consolidada (roça, pasto, casas e benfeitorias), vegetação nativa em pé e áreas de pousio (em descanso).',
+  },
+}
 
 // Douglas–Peucker tolerance (meters) used to turn a walked route into perimeter
 // vertices: small enough to keep real corners, large enough to smooth GPS wobble
@@ -89,6 +126,9 @@ export function PropertyAreaPage() {
   // A saved draft was restored on load: ask to resume before doing anything.
   const [resumePending, setResumePending] = useState(() => Boolean(loadDraft()))
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
+  // Opens the location card as a navigation helper while drawing (not a step):
+  // search / locate to move the map view, then close. Never touches the perimeter.
+  const [locationHelperOpen, setLocationHelperOpen] = useState(false)
   // Mobile only: once the user's position is found, the card collapses to a
   // compact bar (select / modify); "modify" reopens the full card.
   const [minimized, setMinimized] = useState(false)
@@ -107,6 +147,26 @@ export function PropertyAreaPage() {
   const [locationPermission, setLocationPermission] =
     useState<LocationPermission>('unknown')
 
+  // Which step of the boundary screen is active, seeded from a restored draft.
+  const [activeStep, setActiveStep] = useState<Step>(
+    () => loadDraft()?.activeStep ?? 'limite',
+  )
+  // The homestead ("sede") point, seeded from a restored draft. Placement is
+  // constrained to inside the limit by HomesteadLayer.
+  const [homestead, setHomestead] = useState<LatLng | null>(
+    () => loadDraft()?.homestead ?? null,
+  )
+  // The step whose explanation popup is open (via the "?"); null when closed.
+  const [infoStep, setInfoStep] = useState<Step | null>(null)
+  // A short, gentle hint shown over the map (e.g. tapping outside the limit).
+  const [notice, setNotice] = useState<string | null>(null)
+  const noticeTimer = useRef<number | null>(null)
+  const showNotice = useCallback((message: string) => {
+    setNotice(message)
+    if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    noticeTimer.current = globalThis.setTimeout(() => setNotice(null), 2800)
+  }, [])
+
   // The walk screen is on-stage: its GPS watch should run (live position preview)
   // even before recording starts.
   const walkScreenActive = delimitationStarted && startChosen && walkRecording
@@ -121,6 +181,16 @@ export function PropertyAreaPage() {
   // screen is active so the live position shows before "Iniciar".
   const walkCtl = useWalkTracking(draft?.walkTrack ?? null, walkScreenActive)
   const liveTrack = walkCtl.track
+
+  // Live "you are here" blue dot, shown in the drawing editor (permission
+  // granted). Skipped during the walk — the walk has its own live marker — and
+  // during region selection, where the pin already stands in for the position.
+  const liveLocation = useCurrentPosition(
+    locationPermission === 'granted' &&
+      delimitationStarted &&
+      startChosen &&
+      !walkRecording,
+  )
 
   // Autosave the perimeter on every change (offline-first). Writes straight to
   // storage (reading the freshest draft) so it never calls setState in an
@@ -240,7 +310,7 @@ export function PropertyAreaPage() {
     setDelimitationStarted(true)
   }
 
-  // From the boundary screen, go back to adjust the region (pin stays put).
+  // Going back from the entry door ("Como começar?") to adjust the region.
   // Pause any live walk first — recording must not continue off-screen.
   function changeLocation() {
     walkCtl.pause()
@@ -322,6 +392,27 @@ export function PropertyAreaPage() {
     setDelimitationStarted(true)
   }
 
+  // Move between boundary steps, persisting the choice (offline-first).
+  function goToStep(step: Step) {
+    setActiveStep(step)
+    const stored = loadDraft()
+    if (stored) updateDraftActiveStep(stored, step)
+  }
+
+  // Place / move the homestead. The layer already constrained `coords` to inside
+  // the limit, so this just records it.
+  function placeHomestead(coords: LatLng) {
+    setHomestead(coords)
+    const stored = loadDraft()
+    if (stored) updateDraftHomestead(stored, coords)
+  }
+
+  function removeHomestead() {
+    setHomestead(null)
+    const stored = loadDraft()
+    if (stored) updateDraftHomestead(stored, null)
+  }
+
   // Entry door: pick how to start. Draw → the editor; walk → the walk screen in
   // idle preview (live position), recording starts when the user taps "Iniciar".
   function selectStart(method: DelimitationMethod) {
@@ -350,6 +441,8 @@ export function PropertyAreaPage() {
     setStartChosen(false)
     setWalkRecording(false)
     setDelimitationStarted(false)
+    setActiveStep('limite')
+    setHomestead(null)
     perimeterCtl.reset(null)
     walkCtl.reset(null)
   }
@@ -365,10 +458,44 @@ export function PropertyAreaPage() {
   const method = draft?.method ?? null
   // The entry door — once, before anything has been chosen/captured.
   const showStartChoice = delimitationStarted && !startChosen
-  // The single boundary screen, in one of two sub-modes.
+  // The single boundary screen, in one of its steps / sub-modes.
   const inBoundary = delimitationStarted && startChosen
   const walkRecordingActive = walkScreenActive
-  const editorActive = inBoundary && !walkRecording
+  // The limit editor is only the active map mode during the 'limite' step.
+  const editorActive = inBoundary && !walkRecording && activeStep === 'limite'
+  // The homestead step: the confirmed limit shows as a static outline and the
+  // map places the house marker.
+  const sedeActive = inBoundary && activeStep === 'sede'
+  // Cobertura do solo — placeholder for now (built in a later phase); kept so the
+  // step navigation is never a dead end.
+  const coberturaActive = inBoundary && activeStep === 'cobertura'
+  const limitVertices = livePerimeter?.vertices ?? []
+  // Sede is mandatory: advancing needs a homestead that sits inside the limit
+  // (re-checked here so a later limit shrink also gates the step).
+  const canAdvanceSede =
+    homestead !== null && pointInPolygon(homestead, limitVertices)
+
+  // Steps shown as concluded (✓) in the shared stepper. A confirmed perimeter
+  // marks 'limite'; a valid homestead marks 'sede'.
+  const completedSteps: Step[] = []
+  if (perimeterCtl.confirmed) completedSteps.push('limite')
+  if (canAdvanceSede) completedSteps.push('sede')
+
+  // Confirming the perimeter advances to the Sede step automatically.
+  function confirmPerimeter() {
+    perimeterCtl.confirm()
+    goToStep('sede')
+  }
+
+  // The shared blue "you are here" dot, sourced from the ambient watch while
+  // drawing and from the walk's own live position while walking — same pin.
+  function currentLocationDot(): { position: LatLng; accuracy: number | null } | null {
+    if (editorActive || sedeActive) return liveLocation
+    if (walkRecordingActive && walkCtl.currentPosition)
+      return { position: walkCtl.currentPosition, accuracy: walkCtl.lastAccuracy }
+    return null
+  }
+  const locationDot = currentLocationDot()
 
   // "Voltar à área": frame the active geometry (drawn perimeter or walking
   // track), falling back to the pin before any point exists. Null otherwise so
@@ -384,13 +511,58 @@ export function PropertyAreaPage() {
         return livePerimeter.vertices
       return state.marker ? [state.marker] : null
     }
+    if (sedeActive) {
+      const points = [...limitVertices]
+      if (homestead) points.push(homestead)
+      if (points.length > 0) return points
+      return state.marker ? [state.marker] : null
+    }
     return null
+  }
+
+  // The location card body: search field, the light navigation helper, or the
+  // full entry card. Kept as a function to avoid a nested ternary in the JSX.
+  function renderLocationCardBody() {
+    if (isSearching) {
+      return (
+        <PlaceSearch
+          onSelect={(coords) => {
+            dispatch({ type: 'RESULT_SELECTED', coords })
+            if (!locationHelperOpen) setMinimized(true)
+          }}
+          onCancel={() => dispatch({ type: 'CANCEL_SEARCH' })}
+        />
+      )
+    }
+    if (locationHelperOpen) {
+      return (
+        <LocationHelperCard
+          status={state.status}
+          onUseLocation={handleUseLocation}
+          onOpenSearch={() => dispatch({ type: 'OPEN_SEARCH' })}
+        />
+      )
+    }
+    return (
+      <LocationCard
+        status={state.status}
+        onUseLocation={handleUseLocation}
+        onOpenSearch={() => dispatch({ type: 'OPEN_SEARCH' })}
+        onConfirm={confirmLocation}
+      />
+    )
   }
 
   return (
     <div className="relative flex h-full w-full flex-col">
       {!expanded && <AppHeader title="Área do imóvel" />}
-      {!expanded && <StepProgress />}
+      {/* The macro CAR progress bar. Hidden on mobile once inside the boundary
+          screen — the in-panel stepper already shows the sub-steps there. */}
+      {!expanded && (
+        <div className={inBoundary ? 'hidden md:block' : ''}>
+          <StepProgress />
+        </div>
+      )}
 
       <div className="relative flex-1">
         {/* Single map instance — never remounts, so no flash. */}
@@ -415,7 +587,9 @@ export function PropertyAreaPage() {
                 vertices={perimeterCtl.vertices}
                 closed={perimeterCtl.closed}
                 selectedIndex={perimeterCtl.selectedIndex}
-                editable={perimeterCtl.editable}
+                // Freeze the drawing while the location helper navigates the map,
+                // so a tap moves nowhere near the geometry (no accidental points).
+                editable={perimeterCtl.editable && !locationHelperOpen}
                 onAddVertex={perimeterCtl.addVertex}
                 onInsertVertex={perimeterCtl.insertVertex}
                 onSelectVertex={perimeterCtl.select}
@@ -423,11 +597,36 @@ export function PropertyAreaPage() {
                 onDragVertex={perimeterCtl.dragVertex}
               />
             )}
-            {walkRecordingActive && (
-              <WalkTrackLayer
-                path={walkCtl.path}
-                recording={walkCtl.status === 'recording'}
-                current={walkCtl.currentPosition}
+            {/* Sede step: the confirmed limit as a static, read-only outline
+                under the draggable house marker. */}
+            {(sedeActive || coberturaActive) && limitVertices.length >= 3 && (
+              <PerimeterLayers
+                vertices={limitVertices}
+                closed
+                selectedIndex={null}
+                editable={false}
+                onAddVertex={noop}
+                onInsertVertex={noop}
+                onSelectVertex={noop}
+                onDragStart={noop}
+                onDragVertex={noop}
+              />
+            )}
+            {sedeActive && (
+              <HomesteadLayer
+                position={homestead}
+                limit={limitVertices}
+                onPlace={placeHomestead}
+                onReject={() =>
+                  showNotice('A sede precisa ficar dentro do limite do imóvel.')
+                }
+              />
+            )}
+            {walkRecordingActive && <WalkTrackLayer path={walkCtl.path} />}
+            {locationDot && (
+              <CurrentLocationLayer
+                position={locationDot.position}
+                accuracy={locationDot.accuracy}
               />
             )}
           </PropertyMap>
@@ -455,12 +654,13 @@ export function PropertyAreaPage() {
           </div>
         )}
 
-        {/* Unified location card: locate, search, adjust the pin and confirm —
-            all in one place, bottom-center on mobile and desktop. */}
-        {definingRegion && (
+        {/* Unified location card. Shown as the entry step (definingRegion) and,
+            while drawing, as a navigation helper (locationHelperOpen) — same UI,
+            but confirm/close just dismisses it and never touches the perimeter. */}
+        {(definingRegion || locationHelperOpen) && (
           <>
-            {/* Mobile: once located, collapse to a compact select/modify bar. */}
-            {minimized && !isSearching && (
+            {/* Mobile entry only: once located, collapse to a compact bar. */}
+            {definingRegion && minimized && !isSearching && (
               <div className="pointer-events-auto absolute bottom-5 left-1/2 z-1000 flex w-[min(92vw,24rem)] -translate-x-1/2 gap-2 animate-sheet-in md:hidden">
                 <button
                   type="button"
@@ -479,37 +679,25 @@ export function PropertyAreaPage() {
               </div>
             )}
 
-            {/* Full card. Hidden on mobile while minimized; always on desktop. */}
+            {/* Full card. In entry mode it hides on mobile while minimized; as a
+                helper it's always shown. */}
             <div
-              className={`${minimized ? 'hidden md:block ' : ''}pointer-events-auto absolute bottom-5 left-1/2 z-1000 max-h-[78vh] w-[min(92vw,24rem)] -translate-x-1/2 animate-sheet-in overflow-y-auto rounded-2xl bg-paper-50 p-5 shadow-2xl shadow-forest-900/25`}
+              className={`${definingRegion && minimized ? 'hidden md:block ' : ''}pointer-events-auto absolute bottom-5 left-1/2 z-1000 max-h-[78vh] w-[min(92vw,24rem)] -translate-x-1/2 animate-sheet-in overflow-y-auto rounded-2xl bg-paper-50 p-5 shadow-2xl shadow-forest-900/25`}
             >
-              {/* Mobile: close minimizes to the compact bar. */}
+              {/* Close: helper → dismiss; entry → minimize to the compact bar. */}
               {!isSearching && (
                 <button
                   type="button"
-                  onClick={() => setMinimized(true)}
+                  onClick={() =>
+                    locationHelperOpen ? setLocationHelperOpen(false) : setMinimized(true)
+                  }
                   aria-label="Fechar"
-                  className="absolute right-2.5 top-2.5 rounded-full p-1.5 text-ink-600 transition hover:bg-paper-100 active:scale-95 md:hidden"
+                  className={`absolute right-2.5 top-2.5 rounded-full p-1.5 text-ink-600 transition hover:bg-paper-100 active:scale-95 ${locationHelperOpen ? '' : 'md:hidden'}`}
                 >
                   <CloseIcon />
                 </button>
               )}
-              {isSearching ? (
-                <PlaceSearch
-                  onSelect={(coords) => {
-                    dispatch({ type: 'RESULT_SELECTED', coords })
-                    setMinimized(true)
-                  }}
-                  onCancel={() => dispatch({ type: 'CANCEL_SEARCH' })}
-                />
-              ) : (
-                <LocationCard
-                  status={state.status}
-                  onUseLocation={handleUseLocation}
-                  onOpenSearch={() => dispatch({ type: 'OPEN_SEARCH' })}
-                  onConfirm={confirmLocation}
-                />
-              )}
+              {renderLocationCardBody()}
             </div>
           </>
         )}
@@ -518,8 +706,6 @@ export function PropertyAreaPage() {
         {walkRecordingActive && (
           <WalkControls
             ctl={walkCtl}
-            locationCoord={state.marker ?? state.center}
-            onGoToLocation={changeLocation}
             onFinish={finishWalk}
             onDiscard={discardWalk}
             onExit={exitWalkToEditor}
@@ -531,11 +717,52 @@ export function PropertyAreaPage() {
           <DrawControls
             ctl={perimeterCtl}
             method={method}
-            locationCoord={state.marker ?? state.center}
-            onGoToLocation={changeLocation}
             onStartWalk={startWalk}
             onContinueWalk={continueWalk}
+            onConfirm={confirmPerimeter}
+            onAdvance={() => goToStep('sede')}
+            completedSteps={completedSteps}
+            onGoToStep={goToStep}
+            onOpenInfo={() => setInfoStep('limite')}
           />
+        )}
+
+        {/* Boundary screen — homestead ("sede") step. */}
+        {sedeActive && (
+          <SedeControls
+            homestead={homestead}
+            onRemove={removeHomestead}
+            onBack={() => goToStep('limite')}
+            onAdvance={() => goToStep('cobertura')}
+            canAdvance={canAdvanceSede}
+            completedSteps={completedSteps}
+            onGoToStep={goToStep}
+            onOpenInfo={() => setInfoStep('sede')}
+          />
+        )}
+
+        {/* Boundary screen — land-cover step (placeholder until implemented). */}
+        {coberturaActive && (
+          <CoberturaControls
+            onBack={() => goToStep('sede')}
+            completedSteps={completedSteps}
+            onGoToStep={goToStep}
+            onOpenInfo={() => setInfoStep('cobertura')}
+          />
+        )}
+
+        {/* Navigation helper: reopen the location card to search / relocate the
+            map view while drawing. Top-left of the map (offset past the desktop
+            sidebar). Draw mode only — the walk follows the live GPS position. */}
+        {editorActive && !locationHelperOpen && (
+          <button
+            type="button"
+            onClick={() => setLocationHelperOpen(true)}
+            className="pointer-events-auto absolute left-3 top-3 z-1000 flex items-center gap-1.5 rounded-xl border border-white/30 bg-forest-900/80 px-3 py-2 text-sm font-medium text-paper-50 shadow-lg backdrop-blur transition hover:bg-forest-900 active:scale-[0.99] md:left-84"
+          >
+            <LocationPinIcon />
+            Localização
+          </button>
         )}
 
         {/* Entry door over the persistent map: how to start the boundary. */}
@@ -546,6 +773,22 @@ export function PropertyAreaPage() {
             onRequestPermission={requestLocationPermission}
             onBack={changeLocation}
           />
+        )}
+
+        {/* Step explanation popup, opened from the "i" on the panel. */}
+        {infoStep && (
+          <StepInfoPopup
+            title={STEP_INFO[infoStep].title}
+            description={STEP_INFO[infoStep].description}
+            onClose={() => setInfoStep(null)}
+          />
+        )}
+
+        {/* Gentle, transient hint over the map (e.g. tap outside the limit). */}
+        {notice && (
+          <div className="pointer-events-none absolute left-1/2 top-4 z-1200 w-[min(92vw,26rem)] -translate-x-1/2 animate-sheet-in rounded-xl bg-forest-900/90 px-4 py-2.5 text-center text-sm font-medium text-paper-50 shadow-lg backdrop-blur">
+            {notice}
+          </div>
         )}
       </div>
 
@@ -631,6 +874,25 @@ function CheckIcon() {
       aria-hidden="true"
     >
       <path d="M20 6 9 17l-5-5" />
+    </svg>
+  )
+}
+
+function LocationPinIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z" />
+      <circle cx="12" cy="11" r="2" />
     </svg>
   )
 }

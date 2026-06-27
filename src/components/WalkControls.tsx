@@ -1,12 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import type { UseWalkTracking } from '../hooks/useWalkTracking'
-import type { LatLng } from '../pages/propertyAreaReducer'
 import { formatLength } from '../lib/geometry'
 
 type WalkControlsProps = {
   ctl: UseWalkTracking
-  locationCoord: LatLng | null
-  onGoToLocation: () => void
   // Called when the user confirms finishing — the page converts the track into
   // an editable perimeter.
   onFinish: () => void
@@ -20,10 +17,6 @@ type WalkControlsProps = {
 // Above this accuracy (meters) the fix is still recorded, but the user is warned
 // that precision is low and they can adjust the points on the map afterwards.
 const LOW_ACCURACY_M = 30
-
-function formatCoord([lat, lng]: LatLng): string {
-  return `${lat.toFixed(5)}, ${lng.toFixed(5)}`
-}
 
 type Signal = { label: string; tone: string; dot: string }
 
@@ -168,11 +161,11 @@ function statusTitle(status: UseWalkTracking['status']): string {
   return 'Caminhe pelo limite'
 }
 
-// Two steps: 1 = Selecionar local (done), 2 = Definir limites (the walk tools).
+// Delimitation steps. Selecting a location isn't a step (it's a map helper), so
+// the list starts at "Definir limites"; the accordion + numbering remain for
+// future steps.
 function StepsNav({
   ctl,
-  locationCoord,
-  onGoToLocation,
   onExit,
   onRequestFinish,
   onRequestDiscard,
@@ -187,14 +180,7 @@ function StepsNav({
       </span>
       <StepItem
         index={1}
-        name="Selecionar local"
-        summary={locationCoord ? formatCoord(locationCoord) : 'Região definida'}
-        done
-        onReturn={onGoToLocation}
-      />
-      <StepItem
-        index={2}
-        name="Definir limites"
+        name="Definir limites do imóvel"
         summary={statusTitle(ctl.status)}
         done={false}
         defaultOpen

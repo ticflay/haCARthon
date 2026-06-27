@@ -11,14 +11,10 @@ const CASING = '#1b4332' // forest-900
 type WalkTrackLayerProps = {
   // The route to draw — the live breadcrumb trace (fine) of the walked path.
   path: LatLng[]
-  // Whether recording is live — drives the pulsing "current position" marker.
-  recording: boolean
-  // Known position to mark before the route has any points ("you are here"),
-  // so the map isn't blank at the start of the walk.
-  current?: LatLng | null
 }
 
-// A small static dot marking where the walk began.
+// A small static dot marking where the walk began. The live "you are here" is
+// the shared blue location dot (CurrentLocationLayer), rendered separately.
 function startIcon(): L.DivIcon {
   return L.divIcon({
     className: '',
@@ -28,32 +24,14 @@ function startIcon(): L.DivIcon {
   })
 }
 
-// The leading edge of the track — the current position while recording, or the
-// point a paused/continued walk resumes from. Pulses while recording; paused
-// shows a steady ring so the resume point stays easy to spot.
-function currentIcon(recording: boolean): L.DivIcon {
-  const ring = recording
-    ? '<span class="absolute inline-flex h-7 w-7 animate-ping rounded-full bg-earth-500/60"></span>'
-    : '<span class="absolute inline-flex h-7 w-7 rounded-full border-2 border-earth-500/70"></span>'
-  return L.divIcon({
-    className: '',
-    html: `<span class="relative flex h-7 w-7 items-center justify-center">${ring}<span class="relative block h-4 w-4 rounded-full border-2 border-white bg-earth-500 shadow"></span></span>`,
-    iconSize: [28, 28],
-    iconAnchor: [14, 14],
-  })
-}
-
 /**
  * The walking track as Leaflet layers, rendered inside the persistent map: the
- * full route as an open polyline that grows live, plus discrete start and
- * current-position markers (not one per point, to keep the view clean).
- * Non-interactive — read-only until the walk finishes and becomes a perimeter.
+ * full route as an open polyline that grows live, plus a discrete start marker.
+ * The current position is shown by the shared blue location dot. Non-interactive
+ * — read-only until the walk finishes and becomes a perimeter.
  */
-export function WalkTrackLayer({ path, recording, current }: WalkTrackLayerProps) {
-  // Where "you are": the tip of the route, or the known position before the
-  // route has any points yet.
-  const here = path.at(-1) ?? current
-  if (!here) return null
+export function WalkTrackLayer({ path }: WalkTrackLayerProps) {
+  if (path.length === 0) return null
 
   return (
     <>
@@ -71,15 +49,7 @@ export function WalkTrackLayer({ path, recording, current }: WalkTrackLayerProps
           />
         </>
       )}
-      {path.length > 0 && (
-        <Marker position={path[0]} icon={startIcon()} interactive={false} keyboard={false} />
-      )}
-      <Marker
-        position={here}
-        icon={currentIcon(recording)}
-        interactive={false}
-        keyboard={false}
-      />
+      <Marker position={path[0]} icon={startIcon()} interactive={false} keyboard={false} />
     </>
   )
 }

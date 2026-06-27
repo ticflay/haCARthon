@@ -91,6 +91,74 @@ export function LocationCard({
   )
 }
 
+/**
+ * Light location card shown as a navigation helper while drawing: search or
+ * locate to move the map view, then close. No pin, no confirm — it only moves
+ * the camera, never the drawn boundary.
+ */
+export function LocationHelperCard({
+  status,
+  onUseLocation,
+  onOpenSearch,
+}: {
+  status: Status
+  onUseLocation: () => void
+  onOpenSearch: () => void
+}) {
+  const locating = status === 'locating'
+
+  return (
+    <>
+      <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-moss-500">
+        Navegar no mapa
+      </span>
+      <h2 className="mt-1 font-display text-xl font-semibold text-forest-900">
+        Ir para outro local
+      </h2>
+      <p className="mt-2 text-sm text-ink-600">
+        Pesquise um endereço ou use sua localização para mover o mapa. Seu
+        desenho não muda.
+      </p>
+
+      {status === 'denied' && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Não foi possível acessar sua localização. Pesquise o local.
+        </p>
+      )}
+      {status === 'error' && (
+        <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">
+          Não foi possível identificar sua localização. Pesquise o local.
+        </p>
+      )}
+
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          className={secondaryButton}
+          onClick={onUseLocation}
+          disabled={locating}
+        >
+          {locating ? (
+            <>
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-forest-700/30 border-t-forest-700" />
+              Localizando...
+            </>
+          ) : (
+            <>
+              <PinIcon />
+              Minha localização
+            </>
+          )}
+        </button>
+        <button type="button" className={secondaryButton} onClick={onOpenSearch}>
+          <SearchIcon />
+          Pesquisar
+        </button>
+      </div>
+    </>
+  )
+}
+
 function PinIcon() {
   return (
     <svg

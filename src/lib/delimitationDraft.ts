@@ -26,6 +26,20 @@ export type WalkTrack = {
   status: WalkStatus
 }
 
+// The steps inside the boundary screen, switched via the side panel. They all
+// share the same persistent map; `activeStep` is the one being edited.
+export type Step = 'limite' | 'sede' | 'cobertura'
+
+// Land-cover classification of the soil inside the limit. Each polygon belongs
+// to one type and is stored as a plain vertex ring (closed implicitly).
+export type CoverType = 'consolidada' | 'remanescente' | 'pousio'
+
+export type CoverPolygon = {
+  id: string
+  type: CoverType
+  vertices: LatLng[]
+}
+
 export type DelimitationDraft = {
   id: string
   status: 'in-progress'
@@ -38,6 +52,12 @@ export type DelimitationDraft = {
   perimeter: Perimeter | null
   // The walking track in progress; null unless a walk is underway (US 08).
   walkTrack: WalkTrack | null
+  // The homestead point ("sede"); null until placed. Must sit inside the limit.
+  homestead: LatLng | null
+  // The land-cover polygons drawn inside the limit; empty until any is drawn.
+  landCover: CoverPolygon[]
+  // Which step the boundary screen is on; defaults to 'limite'.
+  activeStep: Step
 }
 
 const STORAGE_KEY = 'hacarthon-geo:delimitation-draft'
@@ -48,12 +68,15 @@ export function loadDraft(): DelimitationDraft | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as DelimitationDraft
     if (parsed.status !== 'in-progress') return null
-    // Normalize drafts saved before the method/perimeter/walkTrack fields existed.
+    // Normalize drafts saved before later fields existed (back-compat).
     return {
       ...parsed,
       method: parsed.method ?? null,
       perimeter: parsed.perimeter ?? null,
       walkTrack: parsed.walkTrack ?? null,
+      homestead: parsed.homestead ?? null,
+      landCover: parsed.landCover ?? [],
+      activeStep: parsed.activeStep ?? 'limite',
     }
   } catch {
     return null
@@ -132,6 +155,48 @@ export function updateDraftWalkTrack(
   return updated
 }
 
+// Sets the homestead point on an existing draft, bumping updatedAt.
+export function updateDraftHomestead(
+  draft: DelimitationDraft,
+  homestead: LatLng | null,
+): DelimitationDraft {
+  const updated: DelimitationDraft = {
+    ...draft,
+    homestead,
+    updatedAt: new Date().toISOString(),
+  }
+  saveDraft(updated)
+  return updated
+}
+
+// Sets the land-cover polygons on an existing draft, bumping updatedAt.
+export function updateDraftLandCover(
+  draft: DelimitationDraft,
+  landCover: CoverPolygon[],
+): DelimitationDraft {
+  const updated: DelimitationDraft = {
+    ...draft,
+    landCover,
+    updatedAt: new Date().toISOString(),
+  }
+  saveDraft(updated)
+  return updated
+}
+
+// Sets the active step on an existing draft, bumping updatedAt.
+export function updateDraftActiveStep(
+  draft: DelimitationDraft,
+  activeStep: Step,
+): DelimitationDraft {
+  const updated: DelimitationDraft = {
+    ...draft,
+    activeStep,
+    updatedAt: new Date().toISOString(),
+  }
+  saveDraft(updated)
+  return updated
+}
+
 // Creates a brand-new in-progress draft and persists it immediately.
 export function createDraft(location: DraftLocation | null): DelimitationDraft {
   const now = new Date().toISOString()
@@ -144,6 +209,9 @@ export function createDraft(location: DraftLocation | null): DelimitationDraft {
     method: null,
     perimeter: null,
     walkTrack: null,
+    homestead: null,
+    landCover: [],
+    activeStep: 'limite',
   }
   saveDraft(draft)
   return draft

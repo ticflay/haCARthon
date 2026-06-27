@@ -21,6 +21,8 @@
   --color-ink-600: #4b5f54;
 
   --animate-sheet-in: sheet-in 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-locate-pulse: locate-pulse 2.4s ease-out infinite;
+  --animate-locate-breathe: locate-breathe 3.4s ease-in-out infinite;
 }
 
 @keyframes sheet-in {
@@ -31,6 +33,30 @@
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+/* "You are here" (Google-Maps-like): a ring softly expands and fades out from
+   under the dot, while the inner blue dot breathes (shrinks/grows) inside the
+   fixed white disc. */
+@keyframes locate-pulse {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+@keyframes locate-breathe {
+  0%,
+  100% {
+    transform: scale(0.92);
+  }
+  50% {
+    transform: scale(1.08);
   }
 }
 
