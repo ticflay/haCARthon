@@ -11,7 +11,7 @@ type AppHeaderProps = {
 // Simulated CAR header. No authentication, profile or access control (spec).
 export function AppHeader({
   title,
-  eyebrow = 'Cadastro Ambiental Rural',
+  eyebrow = 'CAR',
   onBack,
   statusSlot,
   actionsSlot,
