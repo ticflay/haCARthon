@@ -236,6 +236,8 @@ function ListBody<T extends string>({
   const needsMandatory =
     kind.mandatoryType !== null &&
     !ctl.polygons.some((p) => p.type === kind.mandatoryType)
+  const advanceLabel =
+    kind.mandatoryType === null && ctl.polygons.length === 0 ? 'Pular etapa' : 'Avançar'
 
   return (
     <div className="flex flex-col gap-4">
@@ -271,7 +273,7 @@ function ListBody<T extends string>({
           <BackIcon />
           Voltar
         </button>
-        <AdvanceButton onClick={onAdvance} disabled={!canAdvance} grow />
+        <AdvanceButton onClick={onAdvance} disabled={!canAdvance} label={advanceLabel} grow />
       </div>
     </div>
   )
@@ -290,15 +292,12 @@ function ListCompact<T extends string>({
   onAdvance: () => void
   canAdvance: boolean
 }) {
+  const advanceLabel =
+    kind.mandatoryType === null && ctl.polygons.length === 0 ? 'Pular etapa' : 'Avançar'
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-center text-[12px] text-ink-600">
-        {ctl.polygons.length > 0
-          ? `${ctl.polygons.length} área(s) marcada(s)`
-          : 'Nenhuma área ainda'}
-      </p>
       <AddSelect kind={kind} onAdd={onAdd} />
-      <AdvanceButton onClick={onAdvance} disabled={!canAdvance} grow />
+      <AdvanceButton onClick={onAdvance} disabled={!canAdvance} label={advanceLabel} grow />
     </div>
   )
 }
@@ -1003,10 +1002,12 @@ function SaveButton({
 function AdvanceButton({
   onClick,
   disabled,
+  label = 'Avançar',
   grow = false,
 }: {
   onClick: () => void
   disabled: boolean
+  label?: string
   grow?: boolean
 }) {
   return (
@@ -1016,7 +1017,7 @@ function AdvanceButton({
       disabled={disabled}
       className={`flex items-center justify-center gap-1.5 rounded-xl bg-forest-700 px-4 py-2.5 font-medium text-paper-50 shadow-sm shadow-forest-900/20 transition hover:bg-forest-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-forest-700 disabled:active:scale-100 ${grow ? 'flex-1' : ''}`}
     >
-      Avançar
+      {label}
     </button>
   )
 }

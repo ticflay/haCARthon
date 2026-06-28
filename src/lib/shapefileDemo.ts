@@ -1,5 +1,5 @@
 import type { LatLng } from '../pages/propertyAreaReducer'
-import type { CoverPolygon, ServidaoPolygon } from './delimitationDraft'
+import type { AppPolygon, CoverPolygon, ReservaPolygon, ServidaoPolygon } from './delimitationDraft'
 
 /**
  * Demonstration-only shapefile helpers. The app does not yet read/write real
@@ -85,6 +85,33 @@ export function fakeServidao(limit: LatLng[]): ServidaoPolygon[] {
   ]
   return [
     { id: globalThis.crypto.randomUUID(), type: 'infraestrutura', vertices: corridor },
+  ]
+}
+
+// A sample APP waterway corridor: a river strip (buffered line) running across
+// the limit, demonstrating the automatic APP faixa.
+export function fakeAppRestrito(limit: LatLng[]): AppPolygon[] {
+  const c = centroid(limit)
+  // A corridor running roughly N→S, offset slightly west, 10 m wide total.
+  const corridor: LatLng[] = [
+    offsetMeters(c, -85, -280),
+    offsetMeters(c, -85, 280),
+    offsetMeters(c, -95, 280),
+    offsetMeters(c, -95, -280),
+  ]
+  return [
+    { id: globalThis.crypto.randomUUID(), type: 'rio-ate-10', vertices: corridor },
+  ]
+}
+
+// Sample Reserva Legal areas inside the limit: one proposta and one averbada.
+export function fakeReservaLegal(limit: LatLng[]): ReservaPolygon[] {
+  const c = centroid(limit)
+  const proposta = scaleAround(limit, 0.28, offsetMeters(c, 70, 70))
+  const averbada = scaleAround(limit, 0.18, offsetMeters(c, -80, -60))
+  return [
+    { id: globalThis.crypto.randomUUID(), type: 'proposta', vertices: proposta },
+    { id: globalThis.crypto.randomUUID(), type: 'averbada', vertices: averbada },
   ]
 }
 

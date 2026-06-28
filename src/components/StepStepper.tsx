@@ -8,6 +8,8 @@ const STEPS: { id: Step; name: string }[] = [
   { id: 'sede', name: 'Sede do imóvel' },
   { id: 'cobertura', name: 'Cobertura do solo' },
   { id: 'servidao', name: 'Servidão Administrativa' },
+  { id: 'app', name: 'APP / Uso Restrito' },
+  { id: 'reserva', name: 'Reserva Legal' },
 ]
 
 type StepStepperProps = {

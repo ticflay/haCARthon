@@ -17,9 +17,10 @@ import { WalkTrackLayer } from '../components/WalkTrackLayer'
 import { HomesteadLayer } from '../components/HomesteadLayer'
 import { SedeControls } from '../components/SedeControls'
 import { TypedLayerControls } from '../components/TypedLayerControls'
+import { AppRestritoControls } from '../components/AppRestritoControls'
 import { LandCoverLayers } from '../components/LandCoverLayers'
 import { LayerDataControl } from '../components/LayerDataControl'
-import { ReviewPanel } from '../components/ReviewPanel'
+import { ReviewScreen } from '../components/ReviewScreen'
 import { StepInfoPopup } from '../components/StepInfoPopup'
 import { useGeolocation } from '../hooks/useGeolocation'
 import { usePerimeter } from '../hooks/usePerimeter'
@@ -43,11 +44,15 @@ import {
 } from '../lib/geometry'
 import { COVER_TYPES, COVER_KIND, coverTypeConfig } from '../lib/coverTypes'
 import { SERVIDAO_TYPES, SERVIDAO_KIND, servidaoTypeConfig } from '../lib/servidaoTypes'
+import { APP_TYPES, appTypeConfig } from '../lib/appTypes'
+import { RESERVA_TYPES, RESERVA_KIND, reservaTypeConfig } from '../lib/reservaTypes'
 import {
   fakeCover,
   fakeHomestead,
   fakeLimit,
   fakeServidao,
+  fakeAppRestrito,
+  fakeReservaLegal,
 } from '../lib/shapefileDemo'
 import {
   LayerAreasList,
@@ -59,6 +64,8 @@ import {
   createDraft,
   loadDraft,
   updateDraftActiveStep,
+  updateDraftAppRestrito,
+  updateDraftReservaLegal,
   updateDraftHomestead,
   updateDraftLandCover,
   updateDraftLocation,
@@ -66,11 +73,13 @@ import {
   updateDraftPerimeter,
   updateDraftServidao,
   updateDraftWalkTrack,
+  type AppType,
   type CoverType,
   type DelimitationDraft,
   type DelimitationMethod,
   type DraftLocation,
   type Perimeter,
+  type ReservaType,
   type ServidaoType,
   type Step,
   type WalkTrack,
@@ -105,6 +114,16 @@ const STEP_INFO: Record<Step, { title: string; description: string }> = {
     description:
       'Marque as faixas de servidão que passam dentro do imóvel — estradas, redes elétricas ou reservatórios do poder público. Esta etapa é opcional. Veja o que é cada tipo:',
   },
+  app: {
+    title: 'APP / Uso Restrito',
+    description:
+      'Marque as Áreas de Preservação Permanente e áreas de uso restrito dentro do imóvel. Esta etapa é opcional — marque só o que existir. Selecione uma camada para começar:',
+  },
+  reserva: {
+    title: 'Reserva Legal',
+    description:
+      'Marque as áreas de Reserva Legal dentro do imóvel e classifique o status de cada uma. Esta etapa é opcional. Selecione uma camada para começar:',
+  },
 }
 
 // Per-type explanations shown in the cobertura info popup.
@@ -121,10 +140,26 @@ const SERVIDAO_INFO_ITEMS = SERVIDAO_TYPES.map((t) => ({
   text: t.description,
 }))
 
+// Per-type explanations shown in the APP info popup (functional types only).
+const APP_INFO_ITEMS = APP_TYPES.filter((t) => t.draftReady !== false).map((t) => ({
+  color: t.color,
+  label: t.label,
+  text: t.description,
+}))
+
+// Per-type explanations shown in the Reserva Legal info popup.
+const RESERVA_INFO_ITEMS = RESERVA_TYPES.map((t) => ({
+  color: t.color,
+  label: t.label,
+  text: t.description,
+}))
+
 // The per-type legend shown in a step's info popup (only the layer steps have one).
 function infoItemsFor(step: Step) {
   if (step === 'cobertura') return COVER_INFO_ITEMS
   if (step === 'servidao') return SERVIDAO_INFO_ITEMS
+  if (step === 'app') return APP_INFO_ITEMS
+  if (step === 'reserva') return RESERVA_INFO_ITEMS
   return undefined
 }
 
@@ -146,6 +181,24 @@ function walkCopy(target: WalkTarget) {
       targetName: 'a linha da servidão',
       finishResultName: 'uma linha',
       idleTitle: 'Caminhe pela servidão',
+      drawLinkLabel: 'desenhar no mapa',
+    }
+  }
+  if (target === 'app') {
+    return {
+      stepName: 'APP / Uso Restrito',
+      targetName: 'o perímetro da área',
+      finishResultName: 'um perímetro',
+      idleTitle: 'Caminhe pela APP',
+      drawLinkLabel: 'desenhar no mapa',
+    }
+  }
+  if (target === 'reserva') {
+    return {
+      stepName: 'Reserva Legal',
+      targetName: 'o perímetro da área',
+      finishResultName: 'um perímetro',
+      idleTitle: 'Caminhe pela Reserva Legal',
       drawLinkLabel: 'desenhar no mapa',
     }
   }
@@ -173,13 +226,15 @@ function loadHideIntros(): boolean {
 // vertices: small enough to keep real corners, large enough to smooth GPS wobble
 // and avoid hundreds of vertices. The editor lets the user refine afterwards.
 const WALK_SIMPLIFY_TOLERANCE_M = 5
-type WalkTarget = 'limite' | 'cobertura' | 'servidao'
+type WalkTarget = 'limite' | 'cobertura' | 'servidao' | 'app' | 'reserva'
 
 // The walk sub-mode follows whichever step started it; restored from the draft's
-// active step (only cobertura/servidão walks target a layer area).
+// active step (only cobertura/servidão/app/reserva walks target a layer area).
 function initialWalkTarget(step: Step | undefined): WalkTarget {
   if (step === 'cobertura') return 'cobertura'
   if (step === 'servidao') return 'servidao'
+  if (step === 'app') return 'app'
+  if (step === 'reserva') return 'reserva'
   return 'limite'
 }
 
@@ -329,6 +384,32 @@ export function PropertyAreaPage() {
     return d?.activeStep === 'servidao' || (d?.servidao?.length ?? 0) > 0
   })
 
+  // APP / Uso Restrito polygons (optional step), seeded from the draft. Line types
+  // (waterways) use a fixed corridor width from the type config; polygon types are
+  // drawn directly — the hook resolves geometry/width from the type config.
+  const appCtl = useTypedLayer<AppType>(draft?.appRestrito ?? [], {
+    geometriesOf: (t) => appTypeConfig(t).geometries ?? ['polygon'],
+    defaultWidthOf: (t) => appTypeConfig(t).defaultWidthMeters,
+  })
+  const appPolygons = appCtl.polygons
+  // Same "visited = concluded" pattern as servidão.
+  const [appVisited, setAppVisited] = useState(() => {
+    const d = loadDraft()
+    return d?.activeStep === 'app' || (d?.appRestrito?.length ?? 0) > 0
+  })
+
+  // Reserva Legal polygons (optional step), seeded from the draft.
+  const reservaCtl = useTypedLayer<ReservaType>(draft?.reservaLegal ?? [], {
+    geometriesOf: () => ['polygon'],
+    defaultWidthOf: () => undefined,
+  })
+  const reservaPolygons = reservaCtl.polygons
+  // Same "visited = concluded" pattern as servidão.
+  const [reservaVisited, setReservaVisited] = useState(() => {
+    const d = loadDraft()
+    return d?.activeStep === 'reserva' || (d?.reservaLegal?.length ?? 0) > 0
+  })
+
   // Live "you are here" blue dot, shown in the drawing editor (permission
   // granted). Skipped during the walk — the walk has its own live marker — and
   // during region selection, where the pin already stands in for the position.
@@ -372,6 +453,22 @@ export function PropertyAreaPage() {
     if (JSON.stringify(stored.servidao) === JSON.stringify(servidaoPolygons)) return
     updateDraftServidao(stored, servidaoPolygons)
   }, [servidaoPolygons])
+
+  // Autosave the committed APP / Uso Restrito polygons (same pattern).
+  useEffect(() => {
+    const stored = loadDraft()
+    if (!stored) return
+    if (JSON.stringify(stored.appRestrito) === JSON.stringify(appPolygons)) return
+    updateDraftAppRestrito(stored, appPolygons)
+  }, [appPolygons])
+
+  // Autosave the committed Reserva Legal polygons (same pattern).
+  useEffect(() => {
+    const stored = loadDraft()
+    if (!stored) return
+    if (JSON.stringify(stored.reservaLegal) === JSON.stringify(reservaPolygons)) return
+    updateDraftReservaLegal(stored, reservaPolygons)
+  }, [reservaPolygons])
 
   const { request } = useGeolocation({
     onSuccess: (coords) => {
@@ -506,6 +603,12 @@ export function PropertyAreaPage() {
     } else if (walkTarget === 'servidao') {
       if (servidaoCtl.isEditing) servidaoCtl.seedActive(vertices)
       else servidaoCtl.copyFrom(vertices, servidaoCtl.activeType ?? 'infraestrutura')
+    } else if (walkTarget === 'app') {
+      if (appCtl.isEditing) appCtl.seedActive(vertices)
+      else appCtl.copyFrom(vertices, appCtl.activeType ?? 'rio-ate-10')
+    } else if (walkTarget === 'reserva') {
+      if (reservaCtl.isEditing) reservaCtl.seedActive(vertices)
+      else reservaCtl.copyFrom(vertices, reservaCtl.activeType ?? 'proposta')
     } else {
       const perimeter: Perimeter = {
         vertices,
@@ -519,7 +622,7 @@ export function PropertyAreaPage() {
           : prev,
       )
     }
-    const layerWalk = walkTarget === 'cobertura' || walkTarget === 'servidao'
+    const layerWalk = walkTarget === 'cobertura' || walkTarget === 'servidao' || walkTarget === 'app' || walkTarget === 'reserva'
     walkCtl.reset(null)
     setWalkRecording(false)
     setWalkTarget('limite')
@@ -578,6 +681,26 @@ export function PropertyAreaPage() {
     if (stored) updateDraftWalkTrack(stored, null)
   }
 
+  function startAppWalk() {
+    if (!appCtl.isEditing) appCtl.startNew('rio-ate-10')
+    else appCtl.seedActive([])
+    walkCtl.reset(null)
+    setWalkTarget('app')
+    setWalkRecording(true)
+    const stored = loadDraft()
+    if (stored) updateDraftWalkTrack(stored, null)
+  }
+
+  function startReservaWalk() {
+    if (!reservaCtl.isEditing) reservaCtl.startNew('proposta')
+    else reservaCtl.seedActive([])
+    walkCtl.reset(null)
+    setWalkTarget('reserva')
+    setWalkRecording(true)
+    const stored = loadDraft()
+    if (stored) updateDraftWalkTrack(stored, null)
+  }
+
   // Resume walking from where a finished walk stopped: seed the track with the
   // current vertices (paused — never auto-records) and re-enter recording.
   function continueWalk() {
@@ -616,6 +739,8 @@ export function PropertyAreaPage() {
     // committed live); entering via a group-edit action re-enters it after this.
     landCoverCtl.endGroupEdit()
     servidaoCtl.endGroupEdit()
+    appCtl.endGroupEdit()
+    reservaCtl.endGroupEdit()
     setActiveStep(step)
     setReviewing(false)
     // First time in cobertura (no areas yet) lands straight in drawing the
@@ -630,6 +755,10 @@ export function PropertyAreaPage() {
     // Servidão is optional: entering it never forces a drawing — it just opens
     // the (possibly empty) list. Visiting it marks the step concluded (✓).
     if (step === 'servidao') setServidaoVisited(true)
+    // APP / Uso Restrito is also optional — same pattern.
+    if (step === 'app') setAppVisited(true)
+    // Reserva Legal is also optional — same pattern.
+    if (step === 'reserva') setReservaVisited(true)
     const stored = loadDraft()
     if (stored) updateDraftActiveStep(stored, step)
     maybeIntroOnMobile(step)
@@ -687,6 +816,10 @@ export function PropertyAreaPage() {
     landCoverCtl.reset([])
     servidaoCtl.reset([])
     setServidaoVisited(false)
+    appCtl.reset([])
+    setAppVisited(false)
+    reservaCtl.reset([])
+    setReservaVisited(false)
   }
 
   const offlineStatus = useOfflineStatus()
@@ -741,6 +874,10 @@ export function PropertyAreaPage() {
   const coberturaActive = inBoundary && activeStep === 'cobertura'
   // Servidão administrativa — typed-polygon step (optional easements).
   const servidaoActive = inBoundary && activeStep === 'servidao'
+  // APP / Uso Restrito — typed-polygon step (optional).
+  const appActive = inBoundary && activeStep === 'app'
+  // Reserva Legal — typed-polygon step (optional, last).
+  const reservaActive = inBoundary && activeStep === 'reserva'
   const limitVertices = livePerimeter?.vertices ?? []
   // On any step screen (not while walking), saved layers from the other steps
   // stay on the map as read-only context; the active step adds editing on top.
@@ -753,7 +890,9 @@ export function PropertyAreaPage() {
     !walkRecording &&
     ((editorActive && perimeterCtl.editable) ||
       (coberturaActive && !reviewing && landCoverCtl.isEditing) ||
-      (servidaoActive && !reviewing && servidaoCtl.isEditing))
+      (servidaoActive && !reviewing && servidaoCtl.isEditing) ||
+      (appActive && !reviewing && appCtl.isEditing) ||
+      (reservaActive && !reviewing && reservaCtl.isEditing))
   const addPointMode =
     !locationHelperOpen && (addingPolygonPoint || sedeActive)
   function addPointHint(): string | null {
@@ -771,6 +910,16 @@ export function PropertyAreaPage() {
     }
     if (servidaoActive && !walkRecording && servidaoCtl.isEditing) {
       return servidaoCtl.editor.vertices.length === 0
+        ? 'Clique para posicionar o primeiro ponto'
+        : 'Clique para adicionar um ponto'
+    }
+    if (appActive && !walkRecording && appCtl.isEditing) {
+      return appCtl.editor.vertices.length === 0
+        ? 'Clique para posicionar o primeiro ponto'
+        : 'Clique para adicionar um ponto'
+    }
+    if (reservaActive && !walkRecording && reservaCtl.isEditing) {
+      return reservaCtl.editor.vertices.length === 0
         ? 'Clique para posicionar o primeiro ponto'
         : 'Clique para adicionar um ponto'
     }
@@ -795,6 +944,10 @@ export function PropertyAreaPage() {
   // Servidão is optional: it counts as concluded once the user has visited it
   // (even empty), so it never reads as "missing" when skipped on purpose.
   if (servidaoVisited) completedSteps.push('servidao')
+  // APP / Uso Restrito is also optional — same pattern.
+  if (appVisited) completedSteps.push('app')
+  // Reserva Legal is optional — same pattern.
+  if (reservaVisited) completedSteps.push('reserva')
 
   // Confirming the perimeter advances to the Sede step automatically.
   function confirmPerimeter() {
@@ -832,6 +985,22 @@ export function PropertyAreaPage() {
       return
     }
     servidaoCtl.reset([...servidaoPolygons, ...fakeServidao(limitVertices)])
+  }
+
+  function importAppShapefile() {
+    if (limitVertices.length < 3) {
+      showNotice('Defina o limite antes de importar APPs.')
+      return
+    }
+    appCtl.reset([...appPolygons, ...fakeAppRestrito(limitVertices)])
+  }
+
+  function importReservaShapefile() {
+    if (limitVertices.length < 3) {
+      showNotice('Defina o limite antes de importar a Reserva Legal.')
+      return
+    }
+    reservaCtl.reset([...reservaPolygons, ...fakeReservaLegal(limitVertices)])
   }
 
   // ----- Layer visibility (esconder/exibir) -----
@@ -876,18 +1045,26 @@ export function PropertyAreaPage() {
   }
   const toggleAllCover = () => toggleAllOf(coverPolygons)
   const toggleAllServidao = () => toggleAllOf(servidaoPolygons)
+  const toggleAllApp = () => toggleAllOf(appPolygons)
+  const toggleAllReserva = () => toggleAllOf(reservaPolygons)
   // Per-type visibility (one row in the grouped summaries toggles its whole type).
   const toggleCoverType = (type: CoverType) =>
     toggleAllOf(coverPolygons.filter((p) => p.type === type))
   const toggleServidaoType = (type: ServidaoType) =>
     toggleAllOf(servidaoPolygons.filter((p) => p.type === type))
+  const toggleAppType = (type: AppType) =>
+    toggleAllOf(appPolygons.filter((p) => p.type === type))
+  const toggleReservaType = (type: ReservaType) =>
+    toggleAllOf(reservaPolygons.filter((p) => p.type === type))
 
   // ----- Unsaved-layer guard -----
   // The only unsaved state is an in-progress polygon drawing (cover or servidão);
   // navigating/editing away while it has points asks to discard first.
   const hasUnsavedLayer =
     (landCoverCtl.isEditing && landCoverCtl.editor.vertices.length > 0) ||
-    (servidaoCtl.isEditing && servidaoCtl.editor.vertices.length > 0)
+    (servidaoCtl.isEditing && servidaoCtl.editor.vertices.length > 0) ||
+    (appCtl.isEditing && appCtl.editor.vertices.length > 0) ||
+    (reservaCtl.isEditing && reservaCtl.editor.vertices.length > 0)
   function confirmIfUnsaved(action: () => void) {
     if (hasUnsavedLayer) setPendingNav({ run: action })
     else action()
@@ -928,13 +1105,43 @@ export function PropertyAreaPage() {
       servidaoCtl.startGroupEdit(type)
     })
   }
+  function editAppGroup(type: AppType) {
+    confirmIfUnsaved(() => {
+      unhideMany(appPolygons.filter((p) => p.type === type).map((p) => p.id))
+      goToStep('app')
+      appCtl.startGroupEdit(type)
+    })
+  }
+  function editReservaGroup(type: ReservaType) {
+    confirmIfUnsaved(() => {
+      unhideMany(reservaPolygons.filter((p) => p.type === type).map((p) => p.id))
+      goToStep('reserva')
+      reservaCtl.startGroupEdit(type)
+    })
+  }
+
+  function removeCoverType(type: CoverType) {
+    landCoverCtl.reset(coverPolygons.filter((p) => p.type !== type))
+  }
+
+  function removeServidaoType(type: ServidaoType) {
+    servidaoCtl.reset(servidaoPolygons.filter((p) => p.type !== type))
+  }
+
+  function removeAppType(type: AppType) {
+    appCtl.reset(appPolygons.filter((p) => p.type !== type))
+  }
+
+  function removeReservaType(type: ReservaType) {
+    reservaCtl.reset(reservaPolygons.filter((p) => p.type !== type))
+  }
 
   // The shared blue "you are here" dot, sourced from the ambient watch while
   // drawing and from the walk's own live position while walking — same pin.
   function currentLocationDot(): { position: LatLng; accuracy: number | null } | null {
     if (walkRecordingActive && walkCtl.currentPosition)
       return { position: walkCtl.currentPosition, accuracy: walkCtl.lastAccuracy }
-    if (editorActive || sedeActive || coberturaActive || servidaoActive)
+    if (editorActive || sedeActive || coberturaActive || servidaoActive || appActive || reservaActive)
       return liveLocation
     return null
   }
@@ -960,7 +1167,7 @@ export function PropertyAreaPage() {
       if (points.length > 0) return points
       return state.marker ? [state.marker] : null
     }
-    if (coberturaActive || servidaoActive) {
+    if (coberturaActive || servidaoActive || appActive || reservaActive) {
       if (limitVertices.length > 0) return limitVertices
       return state.marker ? [state.marker] : null
     }
@@ -1017,6 +1224,18 @@ export function PropertyAreaPage() {
   const allServidaoHidden =
     servidaoPolygons.length > 0 &&
     servidaoPolygons.every((p) => hiddenLayers.has(p.id))
+  const appTotalArea = appPolygons.reduce(
+    (sum, p) => sum + clippedArea(p.vertices, limitVertices),
+    0,
+  )
+  const allAppHidden =
+    appPolygons.length > 0 && appPolygons.every((p) => hiddenLayers.has(p.id))
+  const reservaTotalArea = reservaPolygons.reduce(
+    (sum, p) => sum + clippedArea(p.vertices, limitVertices),
+    0,
+  )
+  const allReservaHidden =
+    reservaPolygons.length > 0 && reservaPolygons.every((p) => hiddenLayers.has(p.id))
   const stepSummaries: Partial<Record<Step, StepSummary>> = {
     limite:
       limitVertices.length >= 3
@@ -1067,8 +1286,6 @@ export function PropertyAreaPage() {
         : undefined,
     servidao: servidaoVisited
       ? {
-          // With areas, the summary moves to the "Ver áreas" line (like
-          // cobertura); empty, it stays beside the name as "Opcional · nenhuma".
           areaLabel:
             servidaoPolygons.length > 0 ? undefined : 'Opcional · nenhuma',
           actions:
@@ -1093,13 +1310,65 @@ export function PropertyAreaPage() {
             ) : undefined,
         }
       : undefined,
+    app: appVisited
+      ? {
+          areaLabel:
+            appPolygons.length > 0 ? undefined : 'Opcional · nenhuma',
+          actions:
+            appPolygons.length > 0 ? (
+              <LayerActions
+                hidden={allAppHidden}
+                onEdit={() => requestGoToStep('app')}
+                onToggleHidden={toggleAllApp}
+              />
+            ) : undefined,
+          extra:
+            appPolygons.length > 0 ? (
+              <LayerAreasList
+                polygons={appPolygons}
+                limit={limitVertices}
+                typeConfig={appTypeConfig}
+                hiddenIds={hiddenLayers}
+                info={`${appPolygons.length} área(s) · ${formatArea(appTotalArea)}`}
+                onEditType={editAppGroup}
+                onToggleType={toggleAppType}
+              />
+            ) : undefined,
+        }
+      : undefined,
+    reserva: reservaVisited
+      ? {
+          areaLabel:
+            reservaPolygons.length > 0 ? undefined : 'Opcional · nenhuma',
+          actions:
+            reservaPolygons.length > 0 ? (
+              <LayerActions
+                hidden={allReservaHidden}
+                onEdit={() => requestGoToStep('reserva')}
+                onToggleHidden={toggleAllReserva}
+              />
+            ) : undefined,
+          extra:
+            reservaPolygons.length > 0 ? (
+              <LayerAreasList
+                polygons={reservaPolygons}
+                limit={limitVertices}
+                typeConfig={reservaTypeConfig}
+                hiddenIds={hiddenLayers}
+                info={`${reservaPolygons.length} área(s) · ${formatArea(reservaTotalArea)}`}
+                onEditType={editReservaGroup}
+                onToggleType={toggleReservaType}
+              />
+            ) : undefined,
+        }
+      : undefined,
   }
 
   return (
     <div className="relative flex h-full w-full flex-col">
       {!expanded && (
         <AppHeader
-          title="Área do imóvel"
+          title="Geo"
           statusSlot={
             <OfflineStatusChip
               online={offlineStatus.online}
@@ -1112,7 +1381,7 @@ export function PropertyAreaPage() {
           screen — the in-panel stepper already shows the sub-steps there. */}
       {!expanded && (
         <div className={inBoundary ? 'hidden md:block' : ''}>
-          <StepProgress />
+          <StepProgress activeStep="geo" />
         </div>
       )}
 
@@ -1190,6 +1459,30 @@ export function PropertyAreaPage() {
                 hiddenIds={hiddenLayers}
                 limitHidden
                 frozen={!servidaoActive || reviewing || locationHelperOpen}
+              />
+            )}
+
+            {/* APP / USO RESTRITO — same as cover, editable only on the app step. */}
+            {showContext && (appPolygons.length > 0 || appCtl.isEditing) && (
+              <LandCoverLayers
+                limit={limitVertices}
+                ctl={appCtl}
+                typeConfig={appTypeConfig}
+                hiddenIds={hiddenLayers}
+                limitHidden
+                frozen={!appActive || reviewing || locationHelperOpen}
+              />
+            )}
+
+            {/* RESERVA LEGAL — same as cover, editable only on the reserva step. */}
+            {showContext && (reservaPolygons.length > 0 || reservaCtl.isEditing) && (
+              <LandCoverLayers
+                limit={limitVertices}
+                ctl={reservaCtl}
+                typeConfig={reservaTypeConfig}
+                hiddenIds={hiddenLayers}
+                limitHidden
+                frozen={!reservaActive || reviewing || locationHelperOpen}
               />
             )}
 
@@ -1357,15 +1650,14 @@ export function PropertyAreaPage() {
           />
         )}
 
-        {/* Boundary screen — administrative-easement step (optional). Advancing
-            is always allowed; it never blocks reaching the review. */}
+        {/* Boundary screen — administrative-easement step (optional). */}
         {servidaoActive && !reviewing && !locationHelperOpen && (
           <TypedLayerControls
             kind={SERVIDAO_KIND}
             ctl={servidaoCtl}
             limit={limitVertices}
             onBack={() => confirmIfUnsaved(() => goToStep('cobertura'))}
-            onAdvance={() => confirmIfUnsaved(() => setReviewing(true))}
+            onAdvance={() => confirmIfUnsaved(() => goToStep('app'))}
             onStartWalk={startServidaoWalk}
             canAdvance
             completedSteps={completedSteps}
@@ -1379,31 +1671,78 @@ export function PropertyAreaPage() {
           />
         )}
 
-        {/* Review / summary (placeholder), reached by advancing from cobertura. */}
-        {reviewing && !locationHelperOpen && (
-          <ReviewPanel
+        {/* Boundary screen — APP / Uso Restrito step (optional). */}
+        {appActive && !reviewing && !locationHelperOpen && (
+          <AppRestritoControls
+            ctl={appCtl}
             limit={limitVertices}
-            homestead={homestead}
-            coverPolygons={coverPolygons}
-            servidaoPolygons={servidaoPolygons}
-            onBack={() => setReviewing(false)}
-            layers={{
-              hidden: hiddenLayers,
-              onToggleHidden: toggleHidden,
-              onEditLimit: editLimit,
-              onEditSede: editSede,
-              onRemoveSede: removeHomestead,
-              onEditCoverType: editCoverGroup,
-              onToggleCoverType: toggleCoverType,
-              onEditServidaoType: editServidaoGroup,
-              onToggleServidaoType: toggleServidaoType,
-            }}
+            onBack={() => confirmIfUnsaved(() => goToStep('servidao'))}
+            onAdvance={() => confirmIfUnsaved(() => goToStep('reserva'))}
+            onStartWalk={startAppWalk}
+            completedSteps={completedSteps}
+            onGoToStep={requestGoToStep}
+            onOpenInfo={() => setInfoStep('app')}
+            onNotice={showNotice}
+            hiddenIds={hiddenLayers}
+            onEditType={editAppGroup}
+            onToggleType={toggleAppType}
+            summaries={stepSummaries}
           />
+        )}
+
+        {/* Boundary screen — Reserva Legal step (optional, last). */}
+        {reservaActive && !reviewing && !locationHelperOpen && (
+          <TypedLayerControls
+            kind={RESERVA_KIND}
+            ctl={reservaCtl}
+            limit={limitVertices}
+            onBack={() => confirmIfUnsaved(() => goToStep('app'))}
+            onAdvance={() => confirmIfUnsaved(() => setReviewing(true))}
+            onStartWalk={startReservaWalk}
+            canAdvance
+            completedSteps={completedSteps}
+            onGoToStep={requestGoToStep}
+            onOpenInfo={() => setInfoStep('reserva')}
+            onNotice={showNotice}
+            hiddenIds={hiddenLayers}
+            onEditType={editReservaGroup}
+            onToggleType={toggleReservaType}
+            summaries={stepSummaries}
+          />
+        )}
+
+        {/* Review / summary — full-screen overlay, no map visible. */}
+        {reviewing && (
+          <div className="absolute inset-0 z-[2000] bg-paper-50">
+            <ReviewScreen
+              limit={limitVertices}
+              homestead={homestead}
+              coverPolygons={coverPolygons}
+              servidaoPolygons={servidaoPolygons}
+              appPolygons={appPolygons}
+              reservaPolygons={reservaPolygons}
+              onBack={() => setReviewing(false)}
+              onContinue={() =>
+                showNotice('Próxima etapa: Alertas e pendências (em breve).')
+              }
+              onEditLimit={editLimit}
+              onEditSede={editSede}
+              onRemoveSede={removeHomestead}
+              onEditCoverType={editCoverGroup}
+              onRemoveCoverType={removeCoverType}
+              onEditServidaoType={editServidaoGroup}
+              onRemoveServidaoType={removeServidaoType}
+              onEditAppType={editAppGroup}
+              onRemoveAppType={removeAppType}
+              onEditReservaType={editReservaGroup}
+              onRemoveReservaType={removeReservaType}
+            />
+          </div>
         )}
 
         {/* Offline map download — shown whenever a location is set. */}
         {!locationHelperOpen && !walkRecording && state.center && (
-          <div className="pointer-events-auto absolute w-9 h-9 md:w-auto md:h-auto top-[100px] md:top-3 md:bottom-5 md:right-72 z-1000">
+          <div className="pointer-events-auto absolute w-9 h-9 md:w-auto md:h-auto top-[100px] right-3 md:top-3 md:bottom-5 md:right-72 z-1000">
             <MapDownloadControl
               bounds={downloadBounds()}
               currentZoom={state.zoom}
@@ -1416,7 +1755,7 @@ export function PropertyAreaPage() {
             map view. Available on every boundary step (not while walking — the
             walk follows the live GPS position). Top-left, offset past the
             desktop sidebar. */}
-        {(editorActive || sedeActive || coberturaActive || servidaoActive || reviewing) &&
+        {(editorActive || sedeActive || coberturaActive || servidaoActive || appActive || reservaActive || reviewing) &&
           !locationHelperOpen && (
           <button
             type="button"
@@ -1460,6 +1799,20 @@ export function PropertyAreaPage() {
             canExport={servidaoPolygons.length > 0}
           />
         )}
+        {appActive && !reviewing && !locationHelperOpen && (
+          <LayerDataControl
+            layer="app"
+            onImport={importAppShapefile}
+            canExport={appPolygons.length > 0}
+          />
+        )}
+        {reservaActive && !reviewing && !locationHelperOpen && (
+          <LayerDataControl
+            layer="reserva"
+            onImport={importReservaShapefile}
+            canExport={reservaPolygons.length > 0}
+          />
+        )}
 
         {/* Entry door over the persistent map: how to start the boundary. */}
         {showStartChoice && (
@@ -1494,7 +1847,7 @@ export function PropertyAreaPage() {
 
         {/* Gentle, transient hint over the map (e.g. tap outside the limit). */}
         {notice && (
-          <div className="pointer-events-none absolute left-1/2 top-4 z-1200 w-[min(92vw,26rem)] -translate-x-1/2 animate-sheet-in rounded-xl bg-forest-900/90 px-4 py-2.5 text-center text-sm font-medium text-paper-50 shadow-lg backdrop-blur">
+          <div className="pointer-events-none absolute left-1/2 top-4 z-[2100] w-[min(92vw,26rem)] -translate-x-1/2 animate-sheet-in rounded-xl bg-forest-900/90 px-4 py-2.5 text-center text-sm font-medium text-paper-50 shadow-lg backdrop-blur">
             {notice}
           </div>
         )}
@@ -1526,6 +1879,9 @@ export function PropertyAreaPage() {
                   const run = pendingNav.run
                   setPendingNav(null)
                   landCoverCtl.cancel()
+                  servidaoCtl.cancel()
+                  appCtl.cancel()
+                  reservaCtl.cancel()
                   run()
                 }}
               >
