@@ -45,7 +45,7 @@ export function StepPanelShell({
   return (
     <>
       {/* Desktop: fixed left sidebar over the persistent map. */}
-      <aside className="pointer-events-auto absolute bottom-0 left-0 top-0 z-1000 hidden w-80 flex-col bg-paper-50 shadow-2xl shadow-forest-900/20 md:flex">
+      <aside className="pointer-events-auto absolute bottom-0 left-0 top-0 z-1000 hidden w-1/5 flex-col bg-paper-50 shadow-2xl shadow-forest-900/20 md:flex">
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-5">
           {children}
         </div>

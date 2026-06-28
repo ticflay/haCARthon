@@ -1,5 +1,5 @@
 import type { LatLng } from '../pages/propertyAreaReducer'
-import type { CoverPolygon } from './delimitationDraft'
+import type { CoverPolygon, ServidaoPolygon } from './delimitationDraft'
 
 /**
  * Demonstration-only shapefile helpers. The app does not yet read/write real
@@ -68,6 +68,23 @@ export function fakeCover(limit: LatLng[]): CoverPolygon[] {
   return [
     { id: globalThis.crypto.randomUUID(), type: 'consolidada', vertices: consolidada },
     { id: globalThis.crypto.randomUUID(), type: 'remanescente', vertices: remanescente },
+  ]
+}
+
+// A sample easement corridor crossing the limit: a thin band (a "road"/utility
+// strip) that enters and exits the property, so the clip-but-keep behavior shows.
+export function fakeServidao(limit: LatLng[]): ServidaoPolygon[] {
+  const c = centroid(limit)
+  // A narrow corridor running roughly W→E across the centroid, ~600 m long,
+  // ~40 m wide, extending past the limit on both ends.
+  const corridor: LatLng[] = [
+    offsetMeters(c, -320, -20),
+    offsetMeters(c, 320, -20),
+    offsetMeters(c, 320, 20),
+    offsetMeters(c, -320, 20),
+  ]
+  return [
+    { id: globalThis.crypto.randomUUID(), type: 'infraestrutura', vertices: corridor },
   ]
 }
 

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { AppHeader } from '../components/AppHeader'
+import { OfflineStatusChip } from '../components/OfflineStatusChip'
+import { MapDownloadControl } from '../components/MapDownloadControl'
+import { useOfflineStatus } from '../hooks/useOfflineStatus'
+import type { Bounds } from '../lib/tileDownload'
 import { StepProgress } from '../components/StepProgress'
 import { PropertyMap } from '../components/PropertyMap'
 import { LocationCard, LocationHelperCard } from '../components/LocationCard'
@@ -12,15 +16,16 @@ import { WalkControls } from '../components/WalkControls'
 import { WalkTrackLayer } from '../components/WalkTrackLayer'
 import { HomesteadLayer } from '../components/HomesteadLayer'
 import { SedeControls } from '../components/SedeControls'
-import { CoberturaControls } from '../components/CoberturaControls'
+import { TypedLayerControls } from '../components/TypedLayerControls'
 import { LandCoverLayers } from '../components/LandCoverLayers'
+import { LayerDataControl } from '../components/LayerDataControl'
 import { ReviewPanel } from '../components/ReviewPanel'
 import { StepInfoPopup } from '../components/StepInfoPopup'
 import { useGeolocation } from '../hooks/useGeolocation'
 import { usePerimeter } from '../hooks/usePerimeter'
 import { useWalkTracking } from '../hooks/useWalkTracking'
 import { useCurrentPosition } from '../hooks/useCurrentPosition'
-import { useLandCover } from '../hooks/useLandCover'
+import { useLandCover, useTypedLayer } from '../hooks/useLandCover'
 import {
   BRAZIL_CENTER,
   initialState,
@@ -29,12 +34,26 @@ import {
   type State,
 } from './propertyAreaReducer'
 import {
+  clippedArea,
+  formatArea,
   haversineMeters,
   pointInPolygon,
+  polygonAreaSquareMeters,
   simplifyPath,
 } from '../lib/geometry'
-import { COVER_TYPES } from '../lib/coverTypes'
-import { fakeCover, fakeHomestead, fakeLimit } from '../lib/shapefileDemo'
+import { COVER_TYPES, COVER_KIND, coverTypeConfig } from '../lib/coverTypes'
+import { SERVIDAO_TYPES, SERVIDAO_KIND, servidaoTypeConfig } from '../lib/servidaoTypes'
+import {
+  fakeCover,
+  fakeHomestead,
+  fakeLimit,
+  fakeServidao,
+} from '../lib/shapefileDemo'
+import {
+  LayerAreasList,
+  LayerActions,
+  type StepSummary,
+} from '../components/LayerSummaries'
 import {
   clearDraft,
   createDraft,
@@ -45,11 +64,14 @@ import {
   updateDraftLocation,
   updateDraftMethod,
   updateDraftPerimeter,
+  updateDraftServidao,
   updateDraftWalkTrack,
+  type CoverType,
   type DelimitationDraft,
   type DelimitationMethod,
   type DraftLocation,
   type Perimeter,
+  type ServidaoType,
   type Step,
   type WalkTrack,
 } from '../lib/delimitationDraft'
@@ -78,6 +100,11 @@ const STEP_INFO: Record<Step, { title: string; description: string }> = {
     description:
       'Marque como a terra é usada dentro do imóvel. Escolha o tipo e desenhe a área no mapa (ou copie uma forma). Veja o que é cada tipo:',
   },
+  servidao: {
+    title: 'Servidão Administrativa',
+    description:
+      'Marque as faixas de servidão que passam dentro do imóvel — estradas, redes elétricas ou reservatórios do poder público. Esta etapa é opcional. Veja o que é cada tipo:',
+  },
 }
 
 // Per-type explanations shown in the cobertura info popup.
@@ -86,6 +113,50 @@ const COVER_INFO_ITEMS = COVER_TYPES.map((t) => ({
   label: t.label,
   text: t.description,
 }))
+
+// Per-type explanations shown in the servidão info popup.
+const SERVIDAO_INFO_ITEMS = SERVIDAO_TYPES.map((t) => ({
+  color: t.color,
+  label: t.label,
+  text: t.description,
+}))
+
+// The per-type legend shown in a step's info popup (only the layer steps have one).
+function infoItemsFor(step: Step) {
+  if (step === 'cobertura') return COVER_INFO_ITEMS
+  if (step === 'servidao') return SERVIDAO_INFO_ITEMS
+  return undefined
+}
+
+// Copy for the walk screen, which serves three targets (the limit, a cover area,
+// or a servidão line).
+function walkCopy(target: WalkTarget) {
+  if (target === 'cobertura') {
+    return {
+      stepName: 'Cobertura do solo',
+      targetName: 'o perímetro da área',
+      finishResultName: 'um perímetro da área',
+      idleTitle: 'Caminhe pela área',
+      drawLinkLabel: 'desenhar a área no mapa',
+    }
+  }
+  if (target === 'servidao') {
+    return {
+      stepName: 'Servidão Administrativa',
+      targetName: 'a linha da servidão',
+      finishResultName: 'uma linha',
+      idleTitle: 'Caminhe pela servidão',
+      drawLinkLabel: 'desenhar no mapa',
+    }
+  }
+  return {
+    stepName: 'Definir limites do imóvel',
+    targetName: 'a divisa do imóvel',
+    finishResultName: 'um perímetro',
+    idleTitle: 'Caminhe pelo limite',
+    drawLinkLabel: 'desenhar no mapa',
+  }
+}
 
 // Persisted preference: once the user opts out, intros never auto-open again.
 const HIDE_INTROS_KEY = 'hacarthon-geo:hide-step-intros'
@@ -102,7 +173,15 @@ function loadHideIntros(): boolean {
 // vertices: small enough to keep real corners, large enough to smooth GPS wobble
 // and avoid hundreds of vertices. The editor lets the user refine afterwards.
 const WALK_SIMPLIFY_TOLERANCE_M = 5
-type WalkTarget = 'limite' | 'cobertura'
+type WalkTarget = 'limite' | 'cobertura' | 'servidao'
+
+// The walk sub-mode follows whichever step started it; restored from the draft's
+// active step (only cobertura/servidão walks target a layer area).
+function initialWalkTarget(step: Step | undefined): WalkTarget {
+  if (step === 'cobertura') return 'cobertura'
+  if (step === 'servidao') return 'servidao'
+  return 'limite'
+}
 
 const primaryButton =
   'w-full rounded-xl bg-forest-700 px-4 py-3 font-medium text-paper-50 shadow-sm ' +
@@ -169,7 +248,7 @@ export function PropertyAreaPage() {
     Boolean(loadDraft()?.walkTrack),
   )
   const [walkTarget, setWalkTarget] = useState<WalkTarget>(() =>
-    loadDraft()?.activeStep === 'cobertura' ? 'cobertura' : 'limite',
+    initialWalkTarget(loadDraft()?.activeStep),
   )
   // Drives the "walk" gate; kept in sync with the browser permission state.
   const [locationPermission, setLocationPermission] =
@@ -202,6 +281,11 @@ export function PropertyAreaPage() {
   }
   // After cobertura, a read-only review/summary (placeholder).
   const [reviewing, setReviewing] = useState(false)
+  // Map visibility of saved layers (keys: 'limite', 'sede', cover ids). Session
+  // only — a view preference, not persisted to the draft.
+  const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(() => new Set())
+  // A navigation/edit action held behind the "discard unsaved cover area?" guard.
+  const [pendingNav, setPendingNav] = useState<{ run: () => void } | null>(null)
   // A short, gentle hint shown over the map (e.g. tapping outside the limit).
   const [notice, setNotice] = useState<string | null>(null)
   const noticeTimer = useRef<number | null>(null)
@@ -229,6 +313,21 @@ export function PropertyAreaPage() {
   // The land-cover polygons, seeded from a restored draft.
   const landCoverCtl = useLandCover(draft?.landCover ?? [])
   const coverPolygons = landCoverCtl.polygons
+
+  // The administrative-easement polygons (optional step), seeded from the draft.
+  // Infraestrutura/Utilidade draw as a line + width (corridor); Reservatório is a
+  // polygon — the hook resolves the mode/width from the type config.
+  const servidaoCtl = useTypedLayer<ServidaoType>(draft?.servidao ?? [], {
+    geometriesOf: (t) => servidaoTypeConfig(t).geometries ?? ['polygon'],
+    defaultWidthOf: (t) => servidaoTypeConfig(t).defaultWidthMeters,
+  })
+  const servidaoPolygons = servidaoCtl.polygons
+  // The optional servidão step is "concluded" (✓) once it has been visited, even
+  // when left empty. Seeded true if a restored draft already passed through it.
+  const [servidaoVisited, setServidaoVisited] = useState(() => {
+    const d = loadDraft()
+    return d?.activeStep === 'servidao' || (d?.servidao?.length ?? 0) > 0
+  })
 
   // Live "you are here" blue dot, shown in the drawing editor (permission
   // granted). Skipped during the walk — the walk has its own live marker — and
@@ -265,6 +364,14 @@ export function PropertyAreaPage() {
     if (JSON.stringify(stored.landCover) === JSON.stringify(coverPolygons)) return
     updateDraftLandCover(stored, coverPolygons)
   }, [coverPolygons])
+
+  // Autosave the committed administrative-easement polygons (same pattern).
+  useEffect(() => {
+    const stored = loadDraft()
+    if (!stored) return
+    if (JSON.stringify(stored.servidao) === JSON.stringify(servidaoPolygons)) return
+    updateDraftServidao(stored, servidaoPolygons)
+  }, [servidaoPolygons])
 
   const { request } = useGeolocation({
     onSuccess: (coords) => {
@@ -394,11 +501,11 @@ export function PropertyAreaPage() {
     // A short route may yield only 2 vertices — that's an open line the editor
     // closes once a 3rd corner is added; closed mirrors the editor's rule.
     if (walkTarget === 'cobertura') {
-      if (landCoverCtl.isEditing) {
-        landCoverCtl.seedActive(vertices)
-      } else {
-        landCoverCtl.copyFrom(vertices, landCoverCtl.activeType ?? 'consolidada')
-      }
+      if (landCoverCtl.isEditing) landCoverCtl.seedActive(vertices)
+      else landCoverCtl.copyFrom(vertices, landCoverCtl.activeType ?? 'consolidada')
+    } else if (walkTarget === 'servidao') {
+      if (servidaoCtl.isEditing) servidaoCtl.seedActive(vertices)
+      else servidaoCtl.copyFrom(vertices, servidaoCtl.activeType ?? 'infraestrutura')
     } else {
       const perimeter: Perimeter = {
         vertices,
@@ -412,10 +519,11 @@ export function PropertyAreaPage() {
           : prev,
       )
     }
+    const layerWalk = walkTarget === 'cobertura' || walkTarget === 'servidao'
     walkCtl.reset(null)
     setWalkRecording(false)
     setWalkTarget('limite')
-    if (walkTarget === 'cobertura') {
+    if (layerWalk) {
       const stored = loadDraft()
       if (stored) updateDraftWalkTrack(stored, null)
     }
@@ -460,6 +568,16 @@ export function PropertyAreaPage() {
     if (stored) updateDraftWalkTrack(stored, null)
   }
 
+  function startServidaoWalk() {
+    if (!servidaoCtl.isEditing) servidaoCtl.startNew('infraestrutura')
+    else servidaoCtl.seedActive([])
+    walkCtl.reset(null)
+    setWalkTarget('servidao')
+    setWalkRecording(true)
+    const stored = loadDraft()
+    if (stored) updateDraftWalkTrack(stored, null)
+  }
+
   // Resume walking from where a finished walk stopped: seed the track with the
   // current vertices (paused — never auto-records) and re-enter recording.
   function continueWalk() {
@@ -494,6 +612,10 @@ export function PropertyAreaPage() {
 
   // Move between boundary steps, persisting the choice (offline-first).
   function goToStep(step: Step) {
+    // Leaving a step ends any in-progress group edit (its changes are already
+    // committed live); entering via a group-edit action re-enters it after this.
+    landCoverCtl.endGroupEdit()
+    servidaoCtl.endGroupEdit()
     setActiveStep(step)
     setReviewing(false)
     // First time in cobertura (no areas yet) lands straight in drawing the
@@ -505,6 +627,9 @@ export function PropertyAreaPage() {
     ) {
       landCoverCtl.startNew('consolidada')
     }
+    // Servidão is optional: entering it never forces a drawing — it just opens
+    // the (possibly empty) list. Visiting it marks the step concluded (✓).
+    if (step === 'servidao') setServidaoVisited(true)
     const stored = loadDraft()
     if (stored) updateDraftActiveStep(stored, step)
     maybeIntroOnMobile(step)
@@ -560,6 +685,37 @@ export function PropertyAreaPage() {
     perimeterCtl.reset(null)
     walkCtl.reset(null)
     landCoverCtl.reset([])
+    servidaoCtl.reset([])
+    setServidaoVisited(false)
+  }
+
+  const offlineStatus = useOfflineStatus()
+
+  // Approximate viewport bounds from center + zoom for tile download.
+  // If a drawn perimeter exists, prefer its tighter bbox (with ~20% margin).
+  function downloadBounds(): Bounds {
+    if (limitVertices.length >= 3) {
+      const lats = limitVertices.map((v) => v[0])
+      const lngs = limitVertices.map((v) => v[1])
+      const latSpan = Math.max(...lats) - Math.min(...lats)
+      const lngSpan = Math.max(...lngs) - Math.min(...lngs)
+      const margin = Math.max(latSpan, lngSpan) * 0.2 + 0.002
+      return {
+        north: Math.max(...lats) + margin,
+        south: Math.min(...lats) - margin,
+        east: Math.max(...lngs) + margin,
+        west: Math.min(...lngs) - margin,
+      }
+    }
+    const center = state.center ?? BRAZIL_CENTER
+    // Rough viewport half-span in degrees for a ~400×700 px mobile screen.
+    const span = 360 / 2 ** state.zoom * 1.5
+    return {
+      north: center[0] + span * 0.5,
+      south: center[0] - span * 0.5,
+      east: center[1] + span * 0.75,
+      west: center[1] - span * 0.75,
+    }
   }
 
   const isSearching = state.status === 'searching'
@@ -581,10 +737,14 @@ export function PropertyAreaPage() {
   // The homestead step: the confirmed limit shows as a static outline and the
   // map places the house marker.
   const sedeActive = inBoundary && activeStep === 'sede'
-  // Cobertura do solo — placeholder for now (built in a later phase); kept so the
-  // step navigation is never a dead end.
+  // Cobertura do solo — typed-polygon step (land cover).
   const coberturaActive = inBoundary && activeStep === 'cobertura'
+  // Servidão administrativa — typed-polygon step (optional easements).
+  const servidaoActive = inBoundary && activeStep === 'servidao'
   const limitVertices = livePerimeter?.vertices ?? []
+  // On any step screen (not while walking), saved layers from the other steps
+  // stay on the map as read-only context; the active step adds editing on top.
+  const showContext = inBoundary && !walkRecording
 
   // Map taps add/place a point here → show the pin cursor and a hint. Suppressed
   // while the location helper navigates the map.
@@ -592,7 +752,8 @@ export function PropertyAreaPage() {
     !locationHelperOpen &&
     !walkRecording &&
     ((editorActive && perimeterCtl.editable) ||
-      (coberturaActive && !reviewing && landCoverCtl.isEditing))
+      (coberturaActive && !reviewing && landCoverCtl.isEditing) ||
+      (servidaoActive && !reviewing && servidaoCtl.isEditing))
   const addPointMode =
     !locationHelperOpen && (addingPolygonPoint || sedeActive)
   function addPointHint(): string | null {
@@ -608,6 +769,11 @@ export function PropertyAreaPage() {
         ? 'Clique para posicionar o primeiro ponto'
         : 'Clique para adicionar um ponto'
     }
+    if (servidaoActive && !walkRecording && servidaoCtl.isEditing) {
+      return servidaoCtl.editor.vertices.length === 0
+        ? 'Clique para posicionar o primeiro ponto'
+        : 'Clique para adicionar um ponto'
+    }
     return null
   }
   // Sede is mandatory: advancing needs a homestead that sits inside the limit
@@ -620,14 +786,15 @@ export function PropertyAreaPage() {
   const completedSteps: Step[] = []
   if (perimeterCtl.confirmed) completedSteps.push('limite')
   if (canAdvanceSede) completedSteps.push('sede')
-  // Cobertura is done when the mandatory consolidada exists and nothing sits
-  // outside the (possibly reduced) limit.
-  const coberturaValid =
-    coverPolygons.some((p) => p.type === 'consolidada') &&
-    coverPolygons.every((p) =>
-      p.vertices.every((v) => pointInPolygon(v, limitVertices)),
-    )
+  // Cobertura is done when at least one consolidada has area inside the limit.
+  // (Drawing past the limit is allowed; only the inside part counts.)
+  const coberturaValid = coverPolygons.some(
+    (p) => p.type === 'consolidada' && clippedArea(p.vertices, limitVertices) > 0,
+  )
   if (coberturaValid) completedSteps.push('cobertura')
+  // Servidão is optional: it counts as concluded once the user has visited it
+  // (even empty), so it never reads as "missing" when skipped on purpose.
+  if (servidaoVisited) completedSteps.push('servidao')
 
   // Confirming the perimeter advances to the Sede step automatically.
   function confirmPerimeter() {
@@ -659,12 +826,116 @@ export function PropertyAreaPage() {
     landCoverCtl.reset([...coverPolygons, ...fakeCover(limitVertices)])
   }
 
+  function importServidaoShapefile() {
+    if (limitVertices.length < 3) {
+      showNotice('Defina o limite antes de importar a servidão.')
+      return
+    }
+    servidaoCtl.reset([...servidaoPolygons, ...fakeServidao(limitVertices)])
+  }
+
+  // ----- Layer visibility (esconder/exibir) -----
+  function toggleHidden(key: string) {
+    setHiddenLayers((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  function unhide(key: string) {
+    setHiddenLayers((prev) => {
+      if (!prev.has(key)) return prev
+      const next = new Set(prev)
+      next.delete(key)
+      return next
+    })
+  }
+  // Make every given area visible (used when starting to edit a type group, so
+  // hidden areas reappear while being adjusted).
+  function unhideMany(keys: string[]) {
+    setHiddenLayers((prev) => {
+      const next = new Set(prev)
+      let changed = false
+      for (const k of keys) if (next.delete(k)) changed = true
+      return changed ? next : prev
+    })
+  }
+  // Hide or show every area of a layer at once (drives the aggregate eye toggle).
+  function toggleAllOf(polygons: { id: string }[]) {
+    const allHidden =
+      polygons.length > 0 && polygons.every((p) => hiddenLayers.has(p.id))
+    setHiddenLayers((prev) => {
+      const next = new Set(prev)
+      for (const p of polygons) {
+        if (allHidden) next.delete(p.id)
+        else next.add(p.id)
+      }
+      return next
+    })
+  }
+  const toggleAllCover = () => toggleAllOf(coverPolygons)
+  const toggleAllServidao = () => toggleAllOf(servidaoPolygons)
+  // Per-type visibility (one row in the grouped summaries toggles its whole type).
+  const toggleCoverType = (type: CoverType) =>
+    toggleAllOf(coverPolygons.filter((p) => p.type === type))
+  const toggleServidaoType = (type: ServidaoType) =>
+    toggleAllOf(servidaoPolygons.filter((p) => p.type === type))
+
+  // ----- Unsaved-layer guard -----
+  // The only unsaved state is an in-progress polygon drawing (cover or servidão);
+  // navigating/editing away while it has points asks to discard first.
+  const hasUnsavedLayer =
+    (landCoverCtl.isEditing && landCoverCtl.editor.vertices.length > 0) ||
+    (servidaoCtl.isEditing && servidaoCtl.editor.vertices.length > 0)
+  function confirmIfUnsaved(action: () => void) {
+    if (hasUnsavedLayer) setPendingNav({ run: action })
+    else action()
+  }
+  function requestGoToStep(step: Step) {
+    confirmIfUnsaved(() => goToStep(step))
+  }
+
+  // ----- Edit / remove from the layer summaries and review -----
+  function editLimit() {
+    confirmIfUnsaved(() => {
+      unhide('limite')
+      goToStep('limite')
+      if (perimeterCtl.confirmed) perimeterCtl.edit()
+    })
+  }
+  function editSede() {
+    confirmIfUnsaved(() => {
+      unhide('sede')
+      goToStep('sede')
+    })
+  }
+  // Edit every area of a type at once on the map: unhide them, go to the step,
+  // and enter the layer's group-edit mode.
+  function editCoverGroup(type: CoverType) {
+    confirmIfUnsaved(() => {
+      unhideMany(coverPolygons.filter((p) => p.type === type).map((p) => p.id))
+      goToStep('cobertura')
+      landCoverCtl.startGroupEdit(type)
+    })
+  }
+  function editServidaoGroup(type: ServidaoType) {
+    confirmIfUnsaved(() => {
+      unhideMany(
+        servidaoPolygons.filter((p) => p.type === type).map((p) => p.id),
+      )
+      goToStep('servidao')
+      servidaoCtl.startGroupEdit(type)
+    })
+  }
+
   // The shared blue "you are here" dot, sourced from the ambient watch while
   // drawing and from the walk's own live position while walking — same pin.
   function currentLocationDot(): { position: LatLng; accuracy: number | null } | null {
     if (walkRecordingActive && walkCtl.currentPosition)
       return { position: walkCtl.currentPosition, accuracy: walkCtl.lastAccuracy }
-    if (editorActive || sedeActive || coberturaActive) return liveLocation
+    if (editorActive || sedeActive || coberturaActive || servidaoActive)
+      return liveLocation
     return null
   }
   const locationDot = currentLocationDot()
@@ -689,7 +960,7 @@ export function PropertyAreaPage() {
       if (points.length > 0) return points
       return state.marker ? [state.marker] : null
     }
-    if (coberturaActive) {
+    if (coberturaActive || servidaoActive) {
       if (limitVertices.length > 0) return limitVertices
       return state.marker ? [state.marker] : null
     }
@@ -729,9 +1000,114 @@ export function PropertyAreaPage() {
     )
   }
 
+  // Per-step concise summaries shown on the collapsed desktop stepper rows
+  // (area in ha + edit/remove/hide). Built here so all the data/actions are local.
+  // Header actions stay light (show/hide + edit); removing happens in the
+  // expanded cobertura list and in the review, never on the collapsed row.
+  const coverTotalArea = coverPolygons.reduce(
+    (sum, p) => sum + clippedArea(p.vertices, limitVertices),
+    0,
+  )
+  const allCoverHidden =
+    coverPolygons.length > 0 && coverPolygons.every((p) => hiddenLayers.has(p.id))
+  const servidaoTotalArea = servidaoPolygons.reduce(
+    (sum, p) => sum + clippedArea(p.vertices, limitVertices),
+    0,
+  )
+  const allServidaoHidden =
+    servidaoPolygons.length > 0 &&
+    servidaoPolygons.every((p) => hiddenLayers.has(p.id))
+  const stepSummaries: Partial<Record<Step, StepSummary>> = {
+    limite:
+      limitVertices.length >= 3
+        ? {
+            areaLabel: formatArea(polygonAreaSquareMeters(limitVertices)),
+            actions: (
+              <LayerActions
+                hidden={hiddenLayers.has('limite')}
+                onEdit={editLimit}
+                onToggleHidden={() => toggleHidden('limite')}
+              />
+            ),
+          }
+        : undefined,
+    sede: homestead
+      ? {
+          actions: (
+            <LayerActions
+              hidden={hiddenLayers.has('sede')}
+              onEdit={editSede}
+              onToggleHidden={() => toggleHidden('sede')}
+            />
+          ),
+        }
+      : undefined,
+    cobertura:
+      coverPolygons.length > 0
+        ? {
+            actions: (
+              <LayerActions
+                hidden={allCoverHidden}
+                onEdit={() => requestGoToStep('cobertura')}
+                onToggleHidden={toggleAllCover}
+              />
+            ),
+            extra: (
+              <LayerAreasList
+                polygons={coverPolygons}
+                limit={limitVertices}
+                typeConfig={coverTypeConfig}
+                hiddenIds={hiddenLayers}
+                info={`${coverPolygons.length} área(s) · ${formatArea(coverTotalArea)}`}
+                onEditType={editCoverGroup}
+                onToggleType={toggleCoverType}
+              />
+            ),
+          }
+        : undefined,
+    servidao: servidaoVisited
+      ? {
+          // With areas, the summary moves to the "Ver áreas" line (like
+          // cobertura); empty, it stays beside the name as "Opcional · nenhuma".
+          areaLabel:
+            servidaoPolygons.length > 0 ? undefined : 'Opcional · nenhuma',
+          actions:
+            servidaoPolygons.length > 0 ? (
+              <LayerActions
+                hidden={allServidaoHidden}
+                onEdit={() => requestGoToStep('servidao')}
+                onToggleHidden={toggleAllServidao}
+              />
+            ) : undefined,
+          extra:
+            servidaoPolygons.length > 0 ? (
+              <LayerAreasList
+                polygons={servidaoPolygons}
+                limit={limitVertices}
+                typeConfig={servidaoTypeConfig}
+                hiddenIds={hiddenLayers}
+                info={`${servidaoPolygons.length} área(s) · ${formatArea(servidaoTotalArea)}`}
+                onEditType={editServidaoGroup}
+                onToggleType={toggleServidaoType}
+              />
+            ) : undefined,
+        }
+      : undefined,
+  }
+
   return (
     <div className="relative flex h-full w-full flex-col">
-      {!expanded && <AppHeader title="Área do imóvel" />}
+      {!expanded && (
+        <AppHeader
+          title="Área do imóvel"
+          statusSlot={
+            <OfflineStatusChip
+              online={offlineStatus.online}
+              download={offlineStatus.download}
+            />
+          }
+        />
+      )}
       {/* The macro CAR progress bar. Hidden on mobile once inside the boundary
           screen — the in-panel stepper already shows the sub-steps there. */}
       {!expanded && (
@@ -760,7 +1136,9 @@ export function PropertyAreaPage() {
             addPointMode={addPointMode}
             addPointHint={addPointHint()}
           >
-            {editorActive && (
+            {/* LIMIT — editable on its own step, static read-only context on the
+                others. The outline is drawn here (never by LandCoverLayers). */}
+            {editorActive && !hiddenLayers.has('limite') && (
               <PerimeterLayers
                 vertices={perimeterCtl.vertices}
                 closed={perimeterCtl.closed}
@@ -775,9 +1153,7 @@ export function PropertyAreaPage() {
                 onDragVertex={perimeterCtl.dragVertex}
               />
             )}
-            {/* Sede step: the confirmed limit as a static, read-only outline
-                under the draggable house marker. */}
-            {sedeActive && limitVertices.length >= 3 && (
+            {showContext && !editorActive && limitVertices.length >= 3 && !hiddenLayers.has('limite') && (
               <PerimeterLayers
                 vertices={limitVertices}
                 closed
@@ -790,7 +1166,35 @@ export function PropertyAreaPage() {
                 onDragVertex={noop}
               />
             )}
-            {sedeActive && (
+
+            {/* COVER — saved areas (clipped) as context on every step; the active
+                editable polygon shows only while the cobertura step is active. */}
+            {showContext && (coverPolygons.length > 0 || landCoverCtl.isEditing) && (
+              <LandCoverLayers
+                limit={limitVertices}
+                ctl={landCoverCtl}
+                typeConfig={coverTypeConfig}
+                hiddenIds={hiddenLayers}
+                // The limit outline is drawn separately above.
+                limitHidden
+                frozen={!coberturaActive || reviewing || locationHelperOpen}
+              />
+            )}
+
+            {/* SERVIDÃO — same as cover, editable only on the servidão step. */}
+            {showContext && (servidaoPolygons.length > 0 || servidaoCtl.isEditing) && (
+              <LandCoverLayers
+                limit={limitVertices}
+                ctl={servidaoCtl}
+                typeConfig={servidaoTypeConfig}
+                hiddenIds={hiddenLayers}
+                limitHidden
+                frozen={!servidaoActive || reviewing || locationHelperOpen}
+              />
+            )}
+
+            {/* SEDE — editable on its own step, read-only context elsewhere. */}
+            {sedeActive && !hiddenLayers.has('sede') && (
               <HomesteadLayer
                 position={homestead}
                 limit={limitVertices}
@@ -802,19 +1206,7 @@ export function PropertyAreaPage() {
                 readOnly={locationHelperOpen}
               />
             )}
-
-            {/* Cobertura step (and the review summary): limit outline + colored
-                cover polygons + the active editable polygon (limit-constrained). */}
-            {(coberturaActive || reviewing) && (
-              <LandCoverLayers
-                limit={limitVertices}
-                ctl={landCoverCtl}
-                // Freeze editing in review and while the location helper is open.
-                frozen={reviewing || locationHelperOpen || walkRecording}
-              />
-            )}
-            {/* Keep the homestead visible (read-only) on the later steps. */}
-            {(coberturaActive || reviewing) && homestead && (
+            {showContext && !sedeActive && homestead && !hiddenLayers.has('sede') && (
               <HomesteadLayer position={homestead} readOnly />
             )}
             {walkRecordingActive && <WalkTrackLayer path={walkCtl.path} />}
@@ -901,31 +1293,11 @@ export function PropertyAreaPage() {
         {walkRecordingActive && (
           <WalkControls
             ctl={walkCtl}
-            stepName={
-              walkTarget === 'cobertura'
-                ? 'Cobertura do solo'
-                : 'Definir limites do imóvel'
-            }
-            targetName={
-              walkTarget === 'cobertura'
-                ? 'o perímetro da área'
-                : 'a divisa do imóvel'
-            }
-            finishResultName={
-              walkTarget === 'cobertura'
-                ? 'um perímetro da área'
-                : 'um perímetro'
-            }
-            idleTitle={
-              walkTarget === 'cobertura'
-                ? 'Caminhe pela área'
-                : 'Caminhe pelo limite'
-            }
-            drawLinkLabel={
-              walkTarget === 'cobertura'
-                ? 'desenhar a área no mapa'
-                : 'desenhar no mapa'
-            }
+            stepName={walkCopy(walkTarget).stepName}
+            targetName={walkCopy(walkTarget).targetName}
+            finishResultName={walkCopy(walkTarget).finishResultName}
+            idleTitle={walkCopy(walkTarget).idleTitle}
+            drawLinkLabel={walkCopy(walkTarget).drawLinkLabel}
             onFinish={finishWalk}
             onDiscard={discardWalk}
             onExit={exitWalkToEditor}
@@ -943,9 +1315,9 @@ export function PropertyAreaPage() {
             onConfirm={confirmPerimeter}
             onAdvance={() => goToStep('sede')}
             completedSteps={completedSteps}
-            onGoToStep={goToStep}
+            onGoToStep={requestGoToStep}
             onOpenInfo={() => setInfoStep('limite')}
-            onImportShapefile={importLimitShapefile}
+            summaries={stepSummaries}
           />
         )}
 
@@ -958,26 +1330,52 @@ export function PropertyAreaPage() {
             onAdvance={() => goToStep('cobertura')}
             canAdvance={canAdvanceSede}
             completedSteps={completedSteps}
-            onGoToStep={goToStep}
+            onGoToStep={requestGoToStep}
             onOpenInfo={() => setInfoStep('sede')}
-            onImportShapefile={importSedeShapefile}
+            summaries={stepSummaries}
           />
         )}
 
         {/* Boundary screen — land-cover step. */}
         {coberturaActive && !reviewing && !locationHelperOpen && (
-          <CoberturaControls
+          <TypedLayerControls
+            kind={COVER_KIND}
             ctl={landCoverCtl}
             limit={limitVertices}
-            onBack={() => goToStep('sede')}
-            onAdvance={() => setReviewing(true)}
+            onBack={() => confirmIfUnsaved(() => goToStep('sede'))}
+            onAdvance={() => confirmIfUnsaved(() => goToStep('servidao'))}
             onStartWalk={startCoverWalk}
             canAdvance={coberturaValid}
             completedSteps={completedSteps}
-            onGoToStep={goToStep}
+            onGoToStep={requestGoToStep}
             onOpenInfo={() => setInfoStep('cobertura')}
             onNotice={showNotice}
-            onImportShapefile={importCoverShapefile}
+            hiddenIds={hiddenLayers}
+            onEditType={editCoverGroup}
+            onToggleType={toggleCoverType}
+            summaries={stepSummaries}
+          />
+        )}
+
+        {/* Boundary screen — administrative-easement step (optional). Advancing
+            is always allowed; it never blocks reaching the review. */}
+        {servidaoActive && !reviewing && !locationHelperOpen && (
+          <TypedLayerControls
+            kind={SERVIDAO_KIND}
+            ctl={servidaoCtl}
+            limit={limitVertices}
+            onBack={() => confirmIfUnsaved(() => goToStep('cobertura'))}
+            onAdvance={() => confirmIfUnsaved(() => setReviewing(true))}
+            onStartWalk={startServidaoWalk}
+            canAdvance
+            completedSteps={completedSteps}
+            onGoToStep={requestGoToStep}
+            onOpenInfo={() => setInfoStep('servidao')}
+            onNotice={showNotice}
+            hiddenIds={hiddenLayers}
+            onEditType={editServidaoGroup}
+            onToggleType={toggleServidaoType}
+            summaries={stepSummaries}
           />
         )}
 
@@ -987,24 +1385,80 @@ export function PropertyAreaPage() {
             limit={limitVertices}
             homestead={homestead}
             coverPolygons={coverPolygons}
+            servidaoPolygons={servidaoPolygons}
             onBack={() => setReviewing(false)}
+            layers={{
+              hidden: hiddenLayers,
+              onToggleHidden: toggleHidden,
+              onEditLimit: editLimit,
+              onEditSede: editSede,
+              onRemoveSede: removeHomestead,
+              onEditCoverType: editCoverGroup,
+              onToggleCoverType: toggleCoverType,
+              onEditServidaoType: editServidaoGroup,
+              onToggleServidaoType: toggleServidaoType,
+            }}
           />
+        )}
+
+        {/* Offline map download — shown whenever a location is set. */}
+        {!locationHelperOpen && !walkRecording && state.center && (
+          <div className="pointer-events-auto absolute w-9 h-9 md:w-auto md:h-auto top-[100px] md:top-3 md:bottom-5 md:right-72 z-1000">
+            <MapDownloadControl
+              bounds={downloadBounds()}
+              currentZoom={state.zoom}
+              onDownloadStateChange={offlineStatus.setDownload}
+            />
+          </div>
         )}
 
         {/* Navigation helper: reopen the location card to search / relocate the
             map view. Available on every boundary step (not while walking — the
             walk follows the live GPS position). Top-left, offset past the
             desktop sidebar. */}
-        {(editorActive || sedeActive || coberturaActive || reviewing) &&
+        {(editorActive || sedeActive || coberturaActive || servidaoActive || reviewing) &&
           !locationHelperOpen && (
           <button
             type="button"
             onClick={() => setLocationHelperOpen(true)}
-            className="pointer-events-auto absolute left-3 top-3 z-1000 flex items-center gap-1.5 rounded-xl border border-white/30 bg-forest-900/80 px-3 py-2 text-sm font-medium text-paper-50 shadow-lg backdrop-blur transition hover:bg-forest-900 active:scale-[0.99] md:left-84"
+            className="pointer-events-auto absolute left-3 top-3 z-1000 flex items-center gap-1.5 rounded-xl border border-white/30 bg-forest-900/80 px-3 py-2 text-sm font-medium text-paper-50 shadow-lg backdrop-blur transition hover:bg-forest-900 active:scale-[0.99] md:left-[calc(20%+0.75rem)]"
           >
             <LocationPinIcon />
-            Localização
+            <span className='hidden md:flex'>Localização</span>
           </button>
+        )}
+
+        {/* Floating import/export for the active step's layer (top-right, under
+            the view controls). One per step so the function references are
+            passed directly (the step name doubles as the shapefile layer name).
+            Hidden while the location helper navigates. */}
+        {editorActive && !locationHelperOpen && (
+          <LayerDataControl
+            layer="limite"
+            onImport={importLimitShapefile}
+            canExport={limitVertices.length >= 3}
+          />
+        )}
+        {sedeActive && !locationHelperOpen && (
+          <LayerDataControl
+            layer="sede"
+            onImport={importSedeShapefile}
+            canExport={homestead !== null}
+          />
+        )}
+        {coberturaActive && !reviewing && !locationHelperOpen && (
+          <LayerDataControl
+            layer="cobertura"
+            onImport={importCoverShapefile}
+            canExport={coverPolygons.length > 0}
+          />
+        )}
+        {servidaoActive && !reviewing && !locationHelperOpen && (
+          <LayerDataControl
+            layer="servidao"
+            onImport={importServidaoShapefile}
+            canExport={servidaoPolygons.length > 0}
+          />
         )}
 
         {/* Entry door over the persistent map: how to start the boundary. */}
@@ -1022,7 +1476,7 @@ export function PropertyAreaPage() {
           <StepInfoPopup
             title={STEP_INFO[infoStep].title}
             description={STEP_INFO[infoStep].description}
-            items={infoStep === 'cobertura' ? COVER_INFO_ITEMS : undefined}
+            items={infoItemsFor(infoStep)}
             onClose={() => setInfoStep(null)}
             dontShowAgain={hideIntros}
             onToggleDontShowAgain={setHideIntrosPref}
@@ -1045,6 +1499,42 @@ export function PropertyAreaPage() {
           </div>
         )}
       </div>
+
+      {/* Guard: navigating/editing away from an unsaved cover drawing. */}
+      {pendingNav && (
+        <div className="absolute inset-0 z-1200 flex items-center justify-center bg-forest-900/50 p-5">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+            <h3 className="font-display text-lg font-semibold text-forest-900">
+              Descartar área não salva?
+            </h3>
+            <p className="mt-2 text-sm text-ink-600">
+              Você tem uma área de cobertura em andamento que ainda não foi
+              salva. Se continuar, ela será descartada.
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                className={secondaryButton}
+                onClick={() => setPendingNav(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className={`${primaryButton} bg-red-700 shadow-none hover:bg-red-800`}
+                onClick={() => {
+                  const run = pendingNav.run
+                  setPendingNav(null)
+                  landCoverCtl.cancel()
+                  run()
+                }}
+              >
+                Descartar e continuar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Destructive action keeps a focused confirmation. */}
       {confirmingDiscard && (

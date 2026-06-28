@@ -1,9 +1,11 @@
+import type { ReactNode } from 'react'
 import { ContourLines } from './ContourLines'
 
 type AppHeaderProps = {
   title: string
   eyebrow?: string
   onBack?: () => void
+  statusSlot?: ReactNode
 }
 
 // Simulated CAR header. No authentication, profile or access control (spec).
@@ -11,6 +13,7 @@ export function AppHeader({
   title,
   eyebrow = 'Cadastro Ambiental Rural',
   onBack,
+  statusSlot,
 }: AppHeaderProps) {
   return (
     <header className="relative overflow-hidden bg-forest-900 text-paper-50">
@@ -36,7 +39,7 @@ export function AppHeader({
             <path d="M15 18l-6-6 6-6" />
           </svg>
         </button>
-        <div className="flex flex-col leading-tight">
+        <div className="flex flex-1 flex-col leading-tight">
           <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-earth-300">
             {eyebrow}
           </span>
@@ -44,6 +47,7 @@ export function AppHeader({
             {title}
           </span>
         </div>
+        {statusSlot && <div className="shrink-0">{statusSlot}</div>}
       </div>
     </header>
   )

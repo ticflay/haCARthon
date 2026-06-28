@@ -28,17 +28,36 @@ export type WalkTrack = {
 
 // The steps inside the boundary screen, switched via the side panel. They all
 // share the same persistent map; `activeStep` is the one being edited.
-export type Step = 'limite' | 'sede' | 'cobertura'
+export type Step = 'limite' | 'sede' | 'cobertura' | 'servidao'
 
-// Land-cover classification of the soil inside the limit. Each polygon belongs
-// to one type and is stored as a plain vertex ring (closed implicitly).
-export type CoverType = 'consolidada' | 'remanescente' | 'pousio'
+// How a typed area is drawn: a closed polygon, or an open line the user widths
+// into a corridor (roads, power lines).
+export type LayerGeometry = 'polygon' | 'line'
 
-export type CoverPolygon = {
+// A typed polygon drawn inside the limit: a type tag plus a plain vertex ring
+// (closed implicitly). Both land-cover and administrative-easement layers are
+// just instances of this shape with different type unions.
+export type LayerPolygon<T extends string> = {
   id: string
-  type: CoverType
+  type: T
+  // The renderable area: a hand-drawn polygon, or — for linear easements — the
+  // corridor buffered from `line`/`widthMeters`. Always used for display/clip/area.
   vertices: LatLng[]
+  // Linear easements only (roads, power lines): the drawn centerline (open) and
+  // the corridor width in meters. Absent for polygon items.
+  line?: LatLng[]
+  widthMeters?: number
 }
+
+// Land-cover classification of the soil inside the limit.
+export type CoverType = 'consolidada' | 'remanescente' | 'pousio'
+export type CoverPolygon = LayerPolygon<CoverType>
+
+// Administrative easements ("servidão administrativa") crossing the property:
+// public infrastructure (roads), public utility (power lines) and government
+// reservoirs (water supply / power generation). All optional.
+export type ServidaoType = 'infraestrutura' | 'utilidade' | 'reservatorio'
+export type ServidaoPolygon = LayerPolygon<ServidaoType>
 
 export type DelimitationDraft = {
   id: string
@@ -56,6 +75,8 @@ export type DelimitationDraft = {
   homestead: LatLng | null
   // The land-cover polygons drawn inside the limit; empty until any is drawn.
   landCover: CoverPolygon[]
+  // The administrative-easement polygons; empty until any is drawn (optional step).
+  servidao: ServidaoPolygon[]
   // Which step the boundary screen is on; defaults to 'limite'.
   activeStep: Step
 }
@@ -76,6 +97,7 @@ export function loadDraft(): DelimitationDraft | null {
       walkTrack: parsed.walkTrack ?? null,
       homestead: parsed.homestead ?? null,
       landCover: parsed.landCover ?? [],
+      servidao: parsed.servidao ?? [],
       activeStep: parsed.activeStep ?? 'limite',
     }
   } catch {
@@ -183,6 +205,20 @@ export function updateDraftLandCover(
   return updated
 }
 
+// Sets the administrative-easement polygons on an existing draft, bumping updatedAt.
+export function updateDraftServidao(
+  draft: DelimitationDraft,
+  servidao: ServidaoPolygon[],
+): DelimitationDraft {
+  const updated: DelimitationDraft = {
+    ...draft,
+    servidao,
+    updatedAt: new Date().toISOString(),
+  }
+  saveDraft(updated)
+  return updated
+}
+
 // Sets the active step on an existing draft, bumping updatedAt.
 export function updateDraftActiveStep(
   draft: DelimitationDraft,
@@ -211,6 +247,7 @@ export function createDraft(location: DraftLocation | null): DelimitationDraft {
     walkTrack: null,
     homestead: null,
     landCover: [],
+    servidao: [],
     activeStep: 'limite',
   }
   saveDraft(draft)

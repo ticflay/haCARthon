@@ -10,7 +10,7 @@ import {
   polygonAreaSquareMeters,
 } from '../lib/geometry'
 import { StepStepper } from './StepStepper'
-import { ShapefileActions } from './ShapefileActions'
+import type { StepSummary } from './LayerSummaries'
 
 type DrawControlsProps = {
   ctl: UsePerimeter
@@ -29,8 +29,8 @@ type DrawControlsProps = {
   onGoToStep: (step: Step) => void
   // Opens the step's explanation popup.
   onOpenInfo: () => void
-  // Fills the limit with sample data from an imported shapefile (demo).
-  onImportShapefile: () => void
+  // Per-step summaries for the collapsed stepper rows (desktop only).
+  summaries?: Partial<Record<Step, StepSummary>>
 }
 
 // Static heading for the editor — it no longer changes per state; only the
@@ -97,11 +97,6 @@ export function DrawControls(props: DrawControlsProps) {
         onConfirm={props.onConfirm}
         onAdvance={props.onAdvance}
       />
-      <ShapefileActions
-        layer="limite"
-        onImport={props.onImportShapefile}
-        canExport={ctl.vertices.length >= 3}
-      />
     </div>
   )
 
@@ -111,6 +106,7 @@ export function DrawControls(props: DrawControlsProps) {
       completed={props.completedSteps}
       onGoToStep={props.onGoToStep}
       onOpenInfo={props.onOpenInfo}
+      summaries={props.summaries}
     >
       {drawingTools}
     </StepStepper>
@@ -119,7 +115,7 @@ export function DrawControls(props: DrawControlsProps) {
   return (
     <>
       {/* Desktop: fixed left sidebar over the persistent map. */}
-      <aside className="pointer-events-auto absolute bottom-0 left-0 top-0 z-1000 hidden w-80 flex-col bg-paper-50 shadow-2xl shadow-forest-900/20 md:flex">
+      <aside className="pointer-events-auto absolute bottom-0 left-0 top-0 z-1000 hidden w-1/5 flex-col bg-paper-50 shadow-2xl shadow-forest-900/20 md:flex">
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
           {steps}
         </div>
@@ -222,7 +218,7 @@ function CompactBar({
     <div className="flex flex-col gap-2 px-4 pb-4">
       <div className="flex items-center gap-2">
         <span className="flex h-6 shrink-0 items-center rounded-full bg-forest-600/10 px-2 text-[11px] font-semibold text-forest-700">
-          1 de 3
+          1 de 4
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate font-display text-sm font-semibold text-forest-900">

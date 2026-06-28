@@ -2,7 +2,7 @@ import type { LatLng } from '../pages/propertyAreaReducer'
 import type { Step } from '../lib/delimitationDraft'
 import { StepPanelShell } from './StepPanelShell'
 import { StepStepper } from './StepStepper'
-import { ShapefileActions } from './ShapefileActions'
+import type { StepSummary } from './LayerSummaries'
 
 type SedeControlsProps = {
   homestead: LatLng | null
@@ -16,8 +16,8 @@ type SedeControlsProps = {
   completedSteps: Step[]
   onGoToStep: (step: Step) => void
   onOpenInfo: () => void
-  // Fills the homestead with sample data from an imported shapefile (demo).
-  onImportShapefile: () => void
+  // Per-step summaries for the collapsed stepper rows (desktop only).
+  summaries?: Partial<Record<Step, StepSummary>>
 }
 
 function formatCoord([lat, lng]: LatLng): string {
@@ -64,8 +64,10 @@ function SedeBody({
   onBack,
   onAdvance,
   canAdvance,
-  onImportShapefile,
-}: Omit<SedeControlsProps, 'completedSteps' | 'onGoToStep' | 'onOpenInfo'>) {
+}: Omit<
+  SedeControlsProps,
+  'completedSteps' | 'onGoToStep' | 'onOpenInfo' | 'summaries'
+>) {
   return (
     <div className="flex flex-col gap-4">
       {/* Inline explanation — desktop only; on mobile it lives in the "i" popup. */}
@@ -111,12 +113,6 @@ function SedeBody({
           </p>
         )}
       </div>
-
-      <ShapefileActions
-        layer="sede"
-        onImport={onImportShapefile}
-        canExport={homestead !== null}
-      />
     </div>
   )
 }
@@ -129,6 +125,7 @@ export function SedeControls({
   completedSteps,
   onGoToStep,
   onOpenInfo,
+  summaries,
   ...body
 }: SedeControlsProps) {
   const compactActions = (
@@ -148,7 +145,7 @@ export function SedeControls({
 
   return (
     <StepPanelShell
-      badge="2 de 3"
+      badge="2 de 4"
       title="Sede do imóvel"
       compactActions={compactActions}
       onOpenInfo={onOpenInfo}
@@ -158,6 +155,7 @@ export function SedeControls({
         completed={completedSteps}
         onGoToStep={onGoToStep}
         onOpenInfo={onOpenInfo}
+        summaries={summaries}
       >
         <SedeBody {...body} />
       </StepStepper>

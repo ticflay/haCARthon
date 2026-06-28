@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react'
 import type { Step } from '../lib/delimitationDraft'
+import type { StepSummary } from './LayerSummaries'
 
 // The boundary-screen steps, in order. Names are user-facing (pt-BR).
 const STEPS: { id: Step; name: string }[] = [
   { id: 'limite', name: 'Limite do imóvel' },
   { id: 'sede', name: 'Sede do imóvel' },
   { id: 'cobertura', name: 'Cobertura do solo' },
+  { id: 'servidao', name: 'Servidão Administrativa' },
 ]
 
 type StepStepperProps = {
@@ -16,6 +18,10 @@ type StepStepperProps = {
   // Opens the "what is this step" explanation (shown as a small ? on the active
   // row). Optional — omit to hide the button.
   onOpenInfo?: () => void
+  // Per-step concise layer summary (area next to the name + icon actions in
+  // place of the chevron, plus optional expandable extra). Desktop only; omit a
+  // step to show none.
+  summaries?: Partial<Record<Step, StepSummary>>
   // The active step's controls.
   children: ReactNode
 }
@@ -30,6 +36,7 @@ export function StepStepper({
   completed,
   onGoToStep,
   onOpenInfo,
+  summaries,
   children,
 }: StepStepperProps) {
   const activeIndex = STEPS.findIndex((s) => s.id === activeStep)
@@ -74,28 +81,51 @@ export function StepStepper({
 
         const done = isDone(step.id)
         const canClick = reachable(index)
+        // Desktop-only summary: area beside the name, actions replacing the
+        // chevron, and an optional expandable list (cobertura) below.
+        const summary = summaries?.[step.id]
         return (
-          <button
+          <div
             key={step.id}
-            type="button"
-            disabled={!canClick}
-            onClick={() => onGoToStep(step.id)}
-            className={`flex w-full items-center gap-2.5 rounded-xl border border-paper-100 px-3 py-2 text-left transition ${canClick ? 'hover:bg-paper-100/50 active:scale-[0.99]' : 'cursor-default opacity-50'}`}
+            className={`overflow-hidden rounded-xl border border-paper-100 ${canClick ? '' : 'opacity-50'}`}
           >
-            <span
-              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${done ? 'bg-forest-600/15 text-forest-700' : 'bg-paper-100 text-ink-600'}`}
-            >
-              {done ? <CheckIcon /> : index + 1}
-            </span>
-            <span className="flex-1 text-sm font-medium text-forest-900">
-              {step.name}
-            </span>
-            {canClick && (
-              <span className="text-ink-600">
-                <ChevronRightIcon />
-              </span>
+            <div className="flex items-center gap-2.5 px-3 py-2">
+              <button
+                type="button"
+                disabled={!canClick}
+                onClick={() => onGoToStep(step.id)}
+                className={`flex min-w-0 flex-1 items-center gap-2.5 text-left transition ${canClick ? 'active:scale-[0.99]' : 'cursor-default'}`}
+              >
+                <span
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${done ? 'bg-forest-600/15 text-forest-700' : 'bg-paper-100 text-ink-600'}`}
+                >
+                  {done ? <CheckIcon /> : index + 1}
+                </span>
+                <span className="min-w-0 truncate text-sm font-medium text-forest-900">
+                  {step.name}
+                  {summary?.areaLabel != null && (
+                    <span className="hidden font-normal text-ink-600 md:inline">
+                      {' · '}
+                      {summary.areaLabel}
+                    </span>
+                  )}
+                </span>
+              </button>
+              {summary?.actions && (
+                <div className="hidden shrink-0 md:flex">{summary.actions}</div>
+              )}
+              {canClick && (
+                <span className={`shrink-0 text-ink-600 ${summary?.actions ? 'md:hidden' : ''}`}>
+                  <ChevronRightIcon />
+                </span>
+              )}
+            </div>
+            {summary?.extra && (
+              <div className="hidden border-t border-paper-100 px-3 py-2 md:block">
+                {summary.extra}
+              </div>
             )}
-          </button>
+          </div>
         )
       })}
     </div>

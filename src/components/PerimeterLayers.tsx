@@ -34,6 +34,10 @@ type PerimeterLayersProps = {
   // Optional palette override (e.g. land-cover types); defaults to the white
   // boundary look.
   colors?: PolygonColors
+  // When false, tapping the empty map adds/inserts nothing (only the vertex and
+  // midpoint handles edit the shape). Used by group edit, where several shapes
+  // are editable at once and a map tap must not touch all of them. Default true.
+  allowMapAdd?: boolean
   // Optional containment: vertices may not leave this ring. Taps outside are
   // rejected (onRejectOutside) and drags snap to the nearest edge.
   constrainTo?: LatLng[]
@@ -136,6 +140,7 @@ export function PerimeterLayers({
   colors,
   constrainTo,
   onRejectOutside,
+  allowMapAdd = true,
 }: PerimeterLayersProps) {
   const stroke = colors?.stroke ?? STROKE
   const casing = colors?.casing ?? CASING
@@ -170,7 +175,7 @@ export function PerimeterLayers({
     ? vertices.map((v, i) => (i === vertexDrag.index ? vertexDrag.coords : v))
     : vertices
 
-  const canAdd = editable
+  const canAdd = editable && allowMapAdd
 
   function handleMapClick(coords: LatLng) {
     // Containment: a tap outside the allowed ring adds nothing (with a hint).
@@ -193,7 +198,7 @@ export function PerimeterLayers({
           drawn twice — a wider dark casing underneath, the line on top — for
           contrast on any background. Non-interactive so map taps still reach
           AddOnClick (and the insert/vertex handles). */}
-      {shapeVertices.length >= 3 ? (
+      {closed && shapeVertices.length >= 3 ? (
         <>
           <Polygon
             positions={shapeVertices}

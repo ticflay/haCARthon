@@ -8,6 +8,10 @@ function toRad(deg: number): number {
   return (deg * Math.PI) / 180
 }
 
+function toDeg(rad: number): number {
+  return (rad * 180) / Math.PI
+}
+
 // Great-circle distance between two [lat,lng] points, in meters.
 export function haversineMeters(a: LatLng, b: LatLng): number {
   const [lat1, lng1] = a
@@ -71,6 +75,14 @@ function localXY(p: LatLng, ref: LatLng): [number, number] {
   const x = EARTH_RADIUS_M * toRad(p[1] - ref[1]) * Math.cos(toRad(ref[0]))
   const y = EARTH_RADIUS_M * toRad(p[0] - ref[0])
   return [x, y]
+}
+
+// Inverse of localXY: turns local planar meters (relative to `ref`) back into a
+// [lat,lng] point.
+function localToLatLng([x, y]: [number, number], ref: LatLng): LatLng {
+  const lat = ref[0] + toDeg(y / EARTH_RADIUS_M)
+  const lng = ref[1] + toDeg(x / (EARTH_RADIUS_M * Math.cos(toRad(ref[0]))))
+  return [lat, lng]
 }
 
 // Perpendicular distance (meters) from point `p` to the segment `a`–`b`.
@@ -236,34 +248,26 @@ function dropClosing(ring: LatLng[]): LatLng[] {
   return ring
 }
 
-// Planar shoelace area in [x,y] space — only used to compare ring sizes.
-function shoelace(ring: [number, number][]): number {
-  let sum = 0
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    sum += (ring[j][0] + ring[i][0]) * (ring[j][1] - ring[i][1])
-  }
-  return Math.abs(sum / 2)
+/**
+ * The parts of `subject` that fall INSIDE `limit`, as open rings. A subject that
+ * straddles a concave limit can yield several pieces — all are returned. With no
+ * usable limit the subject is returned as-is; entirely-outside yields [].
+ * Used to display/measure a cover area without mutating the drawn geometry.
+ */
+export function clipRings(subject: LatLng[], limit: LatLng[]): LatLng[][] {
+  if (subject.length < 3) return []
+  if (limit.length < 3) return [subject]
+  const result = clipping.intersection([toXY(subject)], [toXY(limit)])
+  return result.map((poly) => dropClosing(toLatLng(poly[0])))
 }
 
-/**
- * Clips `subject` to the inside of `limit`, returning the largest resulting
- * piece as a single open ring (holes/extra pieces dropped — cover areas are
- * simple shapes). Empty when `subject` lies entirely outside `limit`.
- */
-export function clipToLimit(subject: LatLng[], limit: LatLng[]): LatLng[] {
-  if (subject.length < 3 || limit.length < 3) return subject
-  const result = clipping.intersection([toXY(subject)], [toXY(limit)])
-  if (result.length === 0) return []
-  let best = result[0]
-  let bestArea = shoelace(best[0])
-  for (const poly of result) {
-    const area = shoelace(poly[0])
-    if (area > bestArea) {
-      bestArea = area
-      best = poly
-    }
-  }
-  return dropClosing(toLatLng(best[0]))
+// Total area (m²) of `subject` that lies inside `limit` — the figure shown in ha
+// for a (possibly overflowing) cover area.
+export function clippedArea(subject: LatLng[], limit: LatLng[]): number {
+  return clipRings(subject, limit).reduce(
+    (sum, ring) => sum + polygonAreaSquareMeters(ring),
+    0,
+  )
 }
 
 /**
@@ -274,4 +278,47 @@ export function outsideLimit(subject: LatLng[], limit: LatLng[]): LatLng[][] {
   if (subject.length < 3 || limit.length < 3) return []
   const result = clipping.difference([toXY(subject)], [toXY(limit)])
   return result.map((poly) => dropClosing(toLatLng(poly[0])))
+}
+
+/**
+ * Turns an open line (a road/utility centerline) into a corridor polygon of the
+ * given width in meters, by unioning a rectangle per segment. Returns a single
+ * open ring ([lat,lng], no repeated closing vertex). Empty when there is no
+ * drawable line. Used for the linear "servidão" easements (line + width).
+ */
+export function bufferLine(line: LatLng[], widthMeters: number): LatLng[] {
+  if (line.length < 2 || widthMeters <= 0) return []
+  const ref = line[0]
+  const half = widthMeters / 2
+  const pts = line.map((p) => localXY(p, ref))
+  const quads: [number, number][][][] = []
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, ay] = pts[i]
+    const [bx, by] = pts[i + 1]
+    const dx = bx - ax
+    const dy = by - ay
+    const len = Math.hypot(dx, dy)
+    if (len === 0) continue
+    // Perpendicular unit vector, scaled to half-width.
+    const nx = (-dy / len) * half
+    const ny = (dx / len) * half
+    quads.push([
+      [
+        [ax + nx, ay + ny],
+        [bx + nx, by + ny],
+        [bx - nx, by - ny],
+        [ax - nx, ay - ny],
+      ],
+    ])
+  }
+  if (quads.length === 0) return []
+  const merged = clipping.union(quads[0], ...quads.slice(1))
+  if (!merged.length) return []
+  // Take the largest outer ring (segments share endpoints, so the union is a
+  // single connected corridor; pick the biggest piece just in case).
+  let best = merged[0][0]
+  for (const poly of merged) {
+    if (poly[0].length > best.length) best = poly[0]
+  }
+  return dropClosing(best.map(([x, y]) => localToLatLng([x, y], ref)))
 }
