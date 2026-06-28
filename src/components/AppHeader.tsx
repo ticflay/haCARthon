@@ -41,19 +41,12 @@ export function AppHeader({
           </button>
         )}
         <div className="flex flex-1 items-baseline gap-1.5 min-w-0">
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="currentColor"
-            className="shrink-0 text-earth-300"
+          <img
+            src="/logo.png"
+            alt=""
             aria-hidden="true"
-          >
-            <rect x="1" y="1" width="6" height="6" rx="1" />
-            <rect x="9" y="1" width="6" height="6" rx="1" />
-            <rect x="1" y="9" width="6" height="6" rx="1" />
-            <rect x="9" y="9" width="6" height="6" rx="1" />
-          </svg>
+            className="h-6 w-6 shrink-0 self-center object-contain"
+          />
           <span className="font-display text-sm font-semibold tracking-tight truncate">
             {eyebrow}
           </span>

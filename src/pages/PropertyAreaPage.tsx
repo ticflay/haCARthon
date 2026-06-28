@@ -1368,7 +1368,7 @@ export function PropertyAreaPage() {
     <div className="relative flex h-full w-full flex-col">
       {!expanded && (
         <AppHeader
-          title="Geo"
+          title="Solumn GEOCAR"
           statusSlot={
             <OfflineStatusChip
               online={offlineStatus.online}
