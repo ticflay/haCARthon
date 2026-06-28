@@ -1,10 +1,15 @@
 import { useState } from 'react'
 import type { LatLng } from '../pages/propertyAreaReducer'
 import type { CoverPolygon, CoverType } from '../lib/delimitationDraft'
+import { clipToLimit, pointInPolygon } from '../lib/geometry'
 import { usePerimeter } from './usePerimeter'
 
 // The smallest ring that counts as an area (mirrors usePerimeter's MIN_RING).
 const MIN_RING = 3
+
+// Outcome of a save attempt, so the caller can warn when the area was trimmed to
+// the limit ('clipped') or fell entirely outside it ('outside', not committed).
+export type SaveResult = 'saved' | 'clipped' | 'outside' | 'discarded' | 'noop'
 
 /**
  * Owns the land-cover polygons: a list of finished, typed polygons plus a single
@@ -63,14 +68,27 @@ export function useLandCover(initial: CoverPolygon[]) {
     editor.reset({ vertices: target.vertices, closed: true, confirmed: false })
   }
 
-  // Commit the active geometry into the list (upsert by id). A ring that never
-  // reached 3 points is discarded instead.
-  function save() {
-    if (activeId === null || activeType === null) return
-    const vertices = editor.vertices
-    if (vertices.length < MIN_RING) {
+  // Commit the active geometry into the list (upsert by id). When a `limit` is
+  // given, the area is trimmed to it first (drawing outside is allowed; the
+  // excess is cut here). A ring under 3 points is discarded; one that falls
+  // entirely outside the limit is kept in the editor so the user can fix it.
+  function save(limit?: LatLng[]): SaveResult {
+    if (activeId === null || activeType === null) return 'noop'
+    const drawn = editor.vertices
+    if (drawn.length < MIN_RING) {
       cancel()
-      return
+      return 'discarded'
+    }
+    let vertices = drawn
+    let clipped = false
+    if (limit && limit.length >= MIN_RING) {
+      const wentOutside = drawn.some((v) => !pointInPolygon(v, limit))
+      if (wentOutside) {
+        const inside = clipToLimit(drawn, limit)
+        if (inside.length < MIN_RING) return 'outside'
+        vertices = inside
+        clipped = true
+      }
     }
     const id = activeId
     const type = activeType
@@ -82,6 +100,7 @@ export function useLandCover(initial: CoverPolygon[]) {
     setActiveId(null)
     setActiveType(null)
     editor.reset(null)
+    return clipped ? 'clipped' : 'saved'
   }
 
   // Discard the active edit (the committed list is untouched).

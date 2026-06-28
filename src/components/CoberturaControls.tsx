@@ -6,16 +6,22 @@ import { formatArea, polygonAreaSquareMeters } from '../lib/geometry'
 import type { UseLandCover } from '../hooks/useLandCover'
 import { StepPanelShell } from './StepPanelShell'
 import { StepStepper } from './StepStepper'
+import { ShapefileActions } from './ShapefileActions'
 
 type CoberturaControlsProps = {
   ctl: UseLandCover
   limit: LatLng[]
   onBack: () => void
   onAdvance: () => void
+  onStartWalk: () => void
   canAdvance: boolean
   completedSteps: Step[]
   onGoToStep: (step: Step) => void
   onOpenInfo: () => void
+  // Transient hint over the map (e.g. the area was trimmed to the limit on save).
+  onNotice: (message: string) => void
+  // Fills the cover areas with sample data from an imported shapefile (demo).
+  onImportShapefile: () => void
 }
 
 /**
@@ -29,10 +35,13 @@ export function CoberturaControls({
   limit,
   onBack,
   onAdvance,
+  onStartWalk,
   canAdvance,
   completedSteps,
   onGoToStep,
   onOpenInfo,
+  onNotice,
+  onImportShapefile,
 }: CoberturaControlsProps) {
   const [pending, setPending] = useState<{ run: () => void } | null>(null)
   // Mobile sheet open state (controlled so the compact "copy" can expand it).
@@ -59,7 +68,12 @@ export function CoberturaControls({
   }
   function save() {
     setChoosingCopy(false)
-    ctl.save()
+    const result = ctl.save(limit)
+    if (result === 'outside') {
+      onNotice('A área ficou toda fora do limite. Aproxime-a do imóvel.')
+    } else if (result === 'clipped') {
+      onNotice('A parte fora do limite foi recortada.')
+    }
   }
   function cancel() {
     setChoosingCopy(false)
@@ -79,6 +93,11 @@ export function CoberturaControls({
       onSave={save}
       onCancel={cancel}
       onCopy={openCopy}
+      onStartWalk={() => {
+        setChoosingCopy(false)
+        if (hasUnsaved) setPending({ run: onStartWalk })
+        else onStartWalk()
+      }}
     />
   ) : (
     <ListCompact ctl={ctl} onAdd={draw} onAdvance={onAdvance} canAdvance={canAdvance} />
@@ -100,27 +119,39 @@ export function CoberturaControls({
           onGoToStep={onGoToStep}
           onOpenInfo={onOpenInfo}
         >
-          {drawing ? (
-            <DrawBody
-              ctl={ctl}
-              limit={limit}
-              currentType={currentType}
-              onSwitchType={switchType}
-              onSave={save}
-              onCancel={cancel}
-              choosingCopy={choosingCopy}
-              onChoosingCopyChange={setChoosingCopy}
+          <>
+            {drawing ? (
+              <DrawBody
+                ctl={ctl}
+                limit={limit}
+                currentType={currentType}
+                onSwitchType={switchType}
+                onSave={save}
+                onCancel={cancel}
+                onStartWalk={() => {
+                  setChoosingCopy(false)
+                  if (hasUnsaved) setPending({ run: onStartWalk })
+                  else onStartWalk()
+                }}
+                choosingCopy={choosingCopy}
+                onChoosingCopyChange={setChoosingCopy}
+              />
+            ) : (
+              <ListBody
+                ctl={ctl}
+                onAdd={draw}
+                onEdit={editExisting}
+                onBack={onBack}
+                onAdvance={onAdvance}
+                canAdvance={canAdvance}
+              />
+            )}
+            <ShapefileActions
+              layer="cobertura"
+              onImport={onImportShapefile}
+              canExport={ctl.polygons.length > 0}
             />
-          ) : (
-            <ListBody
-              ctl={ctl}
-              onAdd={draw}
-              onEdit={editExisting}
-              onBack={onBack}
-              onAdvance={onAdvance}
-              canAdvance={canAdvance}
-            />
-          )}
+          </>
         </StepStepper>
       </StepPanelShell>
 
@@ -175,10 +206,11 @@ function ListBody({
       <AddSelect onAdd={onAdd} />
 
       <div className="flex gap-2 border-t border-paper-100 pt-3">
+        {/* Desktop goes back via the stepper above; the button stays mobile-only. */}
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-4 py-2.5 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99]"
+          className="flex items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-4 py-2.5 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99] md:hidden"
         >
           <BackIcon />
           Voltar
@@ -245,6 +277,7 @@ function DrawBody({
   onSwitchType,
   onSave,
   onCancel,
+  onStartWalk,
   choosingCopy,
   onChoosingCopyChange,
 }: {
@@ -254,6 +287,7 @@ function DrawBody({
   onSwitchType: (type: CoverType) => void
   onSave: () => void
   onCancel: () => void
+  onStartWalk: () => void
   choosingCopy: boolean
   onChoosingCopyChange: (open: boolean) => void
 }) {
@@ -274,7 +308,7 @@ function DrawBody({
 
       <p className="text-[13px] text-ink-600">
         {count === 0
-          ? 'Toque no mapa, dentro do limite, para marcar o primeiro canto — ou copie uma forma.'
+          ? 'Toque no mapa para marcar o primeiro canto — ou copie uma forma. O que passar do limite fica em vermelho e é recortado ao salvar.'
           : `${formatArea(area)} · ${count} ponto(s). Toque para adicionar, arraste para ajustar.`}
       </p>
 
@@ -285,6 +319,14 @@ function DrawBody({
       >
         <CopyIcon />
         Copiar forma existente
+      </button>
+      <button
+        type="button"
+        onClick={onStartWalk}
+        className="flex items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-3 py-2 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99]"
+      >
+        <WalkIcon />
+        Caminhar pelo perímetro
       </button>
       {choosingCopy && (
         <CopyChooser
@@ -323,6 +365,7 @@ function DrawCompact({
   onSave,
   onCancel,
   onCopy,
+  onStartWalk,
 }: {
   ctl: UseLandCover
   currentType: CoverType
@@ -330,6 +373,7 @@ function DrawCompact({
   onSave: () => void
   onCancel: () => void
   onCopy: () => void
+  onStartWalk: () => void
 }) {
   const config = coverTypeConfig(currentType)
   return (
@@ -352,13 +396,21 @@ function DrawCompact({
         >
           Cancelar
         </button>
-                <button
+        <button
           type="button"
           onClick={onCopy}
           aria-label="Copiar forma existente"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-paper-100 text-forest-700 transition hover:bg-paper-100/60 active:scale-95"
         >
           <CopyIcon />
+        </button>
+        <button
+          type="button"
+          onClick={onStartWalk}
+          aria-label="Caminhar pelo perímetro"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-paper-100 text-forest-700 transition hover:bg-paper-100/60 active:scale-95"
+        >
+          <WalkIcon />
         </button>
         <SaveButton onClick={onSave} disabled={!ctl.canSave} grow />
       </div>
@@ -630,6 +682,17 @@ function CopyIcon() {
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+    </svg>
+  )
+}
+
+function WalkIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="13" cy="4" r="1" />
+      <path d="m9 20 3-6-2-4 4 2 2 3" />
+      <path d="m6 14 2-1 2-4" />
+      <path d="m14 9 3 1 2-1" />
     </svg>
   )
 }

@@ -23,24 +23,42 @@ L.Icon.Default.mergeOptions({
   shadowUrl: markerShadow,
 })
 
-type LayerId = 'satellite' | 'street'
+type LayerId = 'google' | 'satellite' | 'street'
 
-// Both sources are free and require no API key.
-const LAYERS: Record<
-  LayerId,
-  { label: string; url: string; attribution: string }
-> = {
-  satellite: {
+type LayerConfig = {
+  label: string
+  url: string
+  attribution: string
+  // Subdomains to spread tile requests across (when the URL has {s}).
+  subdomains?: string[]
+  // Highest zoom with real tiles for this source; above it the map overzooms.
+  maxNativeZoom: number
+}
+
+// All sources are free and require no API key. Google Imagery is the default
+// because Esri's World Imagery often has no detail over rural Brazil, while
+// Google does; Esri stays available as an alternative, plus the OSM street map.
+const LAYERS: Record<LayerId, LayerConfig> = {
+  google: {
     label: 'Satélite',
+    url: 'https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
+    subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+    attribution: 'Imagens &copy; Google',
+    maxNativeZoom: 20,
+  },
+  satellite: {
+    label: 'Esri',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attribution:
       'Tiles &copy; Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+    maxNativeZoom: 19,
   },
   street: {
     label: 'Mapa',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution:
       '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxNativeZoom: 19,
   },
 }
 
@@ -230,7 +248,7 @@ export function PropertyMap({
   addPointHint,
   children,
 }: PropertyMapProps) {
-  const [layer, setLayer] = useState<LayerId>('satellite')
+  const [layer, setLayer] = useState<LayerId>('google')
   const [map, setMap] = useState<L.Map | null>(null)
   const [cursorPt, setCursorPt] = useState<{ x: number; y: number } | null>(null)
   const tiles = LAYERS[layer]
@@ -258,13 +276,14 @@ export function PropertyMap({
         zoomControl={false}
       >
         {/* key forces a clean swap when the source changes. maxNativeZoom caps
-            real tile fetches at 19 (broadly available in rural BR); maxZoom lets
-            the map overzoom to 21 by upscaling, for precise vertex placement. */}
+            real tile fetches per source; maxZoom lets the map overzoom to 21 by
+            upscaling, for precise vertex placement. */}
         <TileLayer
           key={layer}
           attribution={tiles.attribution}
           url={tiles.url}
-          maxNativeZoom={19}
+          subdomains={tiles.subdomains ?? 'abc'}
+          maxNativeZoom={tiles.maxNativeZoom}
           maxZoom={21}
         />
         {/* Bottom-right keeps the zoom clear of the panel/FAB (top-left) and

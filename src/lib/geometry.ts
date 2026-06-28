@@ -1,3 +1,4 @@
+import * as polygonClipping from 'polygon-clipping'
 import type { LatLng } from '../pages/propertyAreaReducer'
 
 // WGS84 mean Earth radius (meters). Good enough for field-scale measurements.
@@ -198,12 +199,79 @@ export function formatLength(meters: number): string {
   return `${km.toLocaleString('pt-BR', { notation: 'compact', maximumFractionDigits: 1 })} km`
 }
 
-// "640 m²" under 1 ha, "12,34 ha" above; very large values go compact
-// ("7 bi ha") so they stay readable in the stat cards.
+// Always in hectares (CAR works in ha): "0,005 ha" for tiny plots, "12,34 ha"
+// normally, compact ("7 bi ha") for very large values so they stay readable in
+// the stat cards. Small areas (< 1 ha) keep more decimals so they don't collapse
+// to "0,00 ha".
 export function formatArea(squareMeters: number): string {
-  if (squareMeters < 10000) return `${Math.round(squareMeters)} m²`
   const ha = squareMeters / 10000
-  if (ha < 1000)
-    return `${ha.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ha`
-  return `${ha.toLocaleString('pt-BR', { notation: 'compact', maximumFractionDigits: 1 })} ha`
+  if (ha >= 1000)
+    return `${ha.toLocaleString('pt-BR', { notation: 'compact', maximumFractionDigits: 1 })} ha`
+  const decimals = ha < 1 ? 3 : 2
+  return `${ha.toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })} ha`
+}
+
+// polygon-clipping's ESM build exposes its API as the default export, while its
+// bundled typings declare named exports — normalize both shapes.
+const clipping =
+  (polygonClipping as unknown as { default?: typeof polygonClipping }).default ??
+  polygonClipping
+
+// Our rings are [lat, lng]; polygon-clipping works in [x, y] = [lng, lat].
+function toXY(ring: LatLng[]): [number, number][] {
+  return ring.map(([lat, lng]) => [lng, lat])
+}
+function toLatLng(ring: [number, number][]): LatLng[] {
+  return ring.map(([x, y]) => [y, x])
+}
+
+// polygon-clipping returns closed rings (first vertex repeated at the end); our
+// editor stores open rings, so drop the duplicate closing vertex.
+function dropClosing(ring: LatLng[]): LatLng[] {
+  const first = ring[0]
+  const last = ring.at(-1)
+  if (ring.length > 1 && last && first[0] === last[0] && first[1] === last[1]) {
+    return ring.slice(0, -1)
+  }
+  return ring
+}
+
+// Planar shoelace area in [x,y] space — only used to compare ring sizes.
+function shoelace(ring: [number, number][]): number {
+  let sum = 0
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    sum += (ring[j][0] + ring[i][0]) * (ring[j][1] - ring[i][1])
+  }
+  return Math.abs(sum / 2)
+}
+
+/**
+ * Clips `subject` to the inside of `limit`, returning the largest resulting
+ * piece as a single open ring (holes/extra pieces dropped — cover areas are
+ * simple shapes). Empty when `subject` lies entirely outside `limit`.
+ */
+export function clipToLimit(subject: LatLng[], limit: LatLng[]): LatLng[] {
+  if (subject.length < 3 || limit.length < 3) return subject
+  const result = clipping.intersection([toXY(subject)], [toXY(limit)])
+  if (result.length === 0) return []
+  let best = result[0]
+  let bestArea = shoelace(best[0])
+  for (const poly of result) {
+    const area = shoelace(poly[0])
+    if (area > bestArea) {
+      bestArea = area
+      best = poly
+    }
+  }
+  return dropClosing(toLatLng(best[0]))
+}
+
+/**
+ * The parts of `subject` that fall OUTSIDE `limit`, as open rings — used to
+ * paint the excess area (cut on save) in red while drawing.
+ */
+export function outsideLimit(subject: LatLng[], limit: LatLng[]): LatLng[][] {
+  if (subject.length < 3 || limit.length < 3) return []
+  const result = clipping.difference([toXY(subject)], [toXY(limit)])
+  return result.map((poly) => dropClosing(toLatLng(poly[0])))
 }

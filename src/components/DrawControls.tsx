@@ -10,6 +10,7 @@ import {
   polygonAreaSquareMeters,
 } from '../lib/geometry'
 import { StepStepper } from './StepStepper'
+import { ShapefileActions } from './ShapefileActions'
 
 type DrawControlsProps = {
   ctl: UsePerimeter
@@ -28,6 +29,8 @@ type DrawControlsProps = {
   onGoToStep: (step: Step) => void
   // Opens the step's explanation popup.
   onOpenInfo: () => void
+  // Fills the limit with sample data from an imported shapefile (demo).
+  onImportShapefile: () => void
 }
 
 // Static heading for the editor — it no longer changes per state; only the
@@ -93,6 +96,11 @@ export function DrawControls(props: DrawControlsProps) {
         walk={walkActions}
         onConfirm={props.onConfirm}
         onAdvance={props.onAdvance}
+      />
+      <ShapefileActions
+        layer="limite"
+        onImport={props.onImportShapefile}
+        canExport={ctl.vertices.length >= 3}
       />
     </div>
   )

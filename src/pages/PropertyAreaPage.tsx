@@ -34,6 +34,7 @@ import {
   simplifyPath,
 } from '../lib/geometry'
 import { COVER_TYPES } from '../lib/coverTypes'
+import { fakeCover, fakeHomestead, fakeLimit } from '../lib/shapefileDemo'
 import {
   clearDraft,
   createDraft,
@@ -101,6 +102,7 @@ function loadHideIntros(): boolean {
 // vertices: small enough to keep real corners, large enough to smooth GPS wobble
 // and avoid hundreds of vertices. The editor lets the user refine afterwards.
 const WALK_SIMPLIFY_TOLERANCE_M = 5
+type WalkTarget = 'limite' | 'cobertura'
 
 const primaryButton =
   'w-full rounded-xl bg-forest-700 px-4 py-3 font-medium text-paper-50 shadow-sm ' +
@@ -165,6 +167,9 @@ export function PropertyAreaPage() {
   // Whether the boundary screen is in the walk sub-mode (vs the editor).
   const [walkRecording, setWalkRecording] = useState(() =>
     Boolean(loadDraft()?.walkTrack),
+  )
+  const [walkTarget, setWalkTarget] = useState<WalkTarget>(() =>
+    loadDraft()?.activeStep === 'cobertura' ? 'cobertura' : 'limite',
   )
   // Drives the "walk" gate; kept in sync with the browser permission state.
   const [locationPermission, setLocationPermission] =
@@ -388,19 +393,32 @@ export function PropertyAreaPage() {
     }
     // A short route may yield only 2 vertices — that's an open line the editor
     // closes once a 3rd corner is added; closed mirrors the editor's rule.
-    const perimeter: Perimeter = {
-      vertices,
-      closed: vertices.length >= 3,
-      confirmed: false,
+    if (walkTarget === 'cobertura') {
+      if (landCoverCtl.isEditing) {
+        landCoverCtl.seedActive(vertices)
+      } else {
+        landCoverCtl.copyFrom(vertices, landCoverCtl.activeType ?? 'consolidada')
+      }
+    } else {
+      const perimeter: Perimeter = {
+        vertices,
+        closed: vertices.length >= 3,
+        confirmed: false,
+      }
+      perimeterCtl.reset(perimeter)
+      setDraft((prev) =>
+        prev
+          ? updateDraftWalkTrack({ ...prev, perimeter, method: 'walk' }, null)
+          : prev,
+      )
     }
-    perimeterCtl.reset(perimeter)
     walkCtl.reset(null)
     setWalkRecording(false)
-    setDraft((prev) =>
-      prev
-        ? updateDraftWalkTrack({ ...prev, perimeter, method: 'walk' }, null)
-        : prev,
-    )
+    setWalkTarget('limite')
+    if (walkTarget === 'cobertura') {
+      const stored = loadDraft()
+      if (stored) updateDraftWalkTrack(stored, null)
+    }
   }
 
   // Discard the recorded path and start the walk over from zero (stays in the
@@ -415,6 +433,7 @@ export function PropertyAreaPage() {
   function exitWalkToEditor() {
     walkCtl.reset(null)
     setWalkRecording(false)
+    setWalkTarget('limite')
     setDraft((prev) => (prev ? updateDraftWalkTrack(prev, null) : prev))
   }
 
@@ -424,10 +443,21 @@ export function PropertyAreaPage() {
   function startWalk() {
     perimeterCtl.reset(null)
     walkCtl.reset(null)
+    setWalkTarget('limite')
     setWalkRecording(true)
     setDraft((prev) =>
       prev ? updateDraftWalkTrack({ ...prev, perimeter: null }, null) : prev,
     )
+  }
+
+  function startCoverWalk() {
+    if (!landCoverCtl.isEditing) landCoverCtl.startNew('consolidada')
+    else landCoverCtl.seedActive([])
+    walkCtl.reset(null)
+    setWalkTarget('cobertura')
+    setWalkRecording(true)
+    const stored = loadDraft()
+    if (stored) updateDraftWalkTrack(stored, null)
   }
 
   // Resume walking from where a finished walk stopped: seed the track with the
@@ -435,6 +465,7 @@ export function PropertyAreaPage() {
   function continueWalk() {
     if (!livePerimeter) return
     walkCtl.reset({ points: livePerimeter.vertices, status: 'paused' })
+    setWalkTarget('limite')
     setWalkRecording(true)
   }
 
@@ -499,6 +530,7 @@ export function PropertyAreaPage() {
     setStartChosen(true)
     if (method === 'walk') {
       walkCtl.reset(null)
+      setWalkTarget('limite')
       setWalkRecording(true)
       return
     }
@@ -520,6 +552,7 @@ export function PropertyAreaPage() {
     setMinimized(false)
     setStartChosen(false)
     setWalkRecording(false)
+    setWalkTarget('limite')
     setDelimitationStarted(false)
     setActiveStep('limite')
     setHomestead(null)
@@ -557,6 +590,7 @@ export function PropertyAreaPage() {
   // while the location helper navigates the map.
   const addingPolygonPoint =
     !locationHelperOpen &&
+    !walkRecording &&
     ((editorActive && perimeterCtl.editable) ||
       (coberturaActive && !reviewing && landCoverCtl.isEditing))
   const addPointMode =
@@ -569,7 +603,7 @@ export function PropertyAreaPage() {
         ? 'Clique para posicionar o primeiro ponto'
         : 'Clique para adicionar um ponto'
     }
-    if (coberturaActive && landCoverCtl.isEditing) {
+    if (coberturaActive && !walkRecording && landCoverCtl.isEditing) {
       return landCoverCtl.editor.vertices.length === 0
         ? 'Clique para posicionar o primeiro ponto'
         : 'Clique para adicionar um ponto'
@@ -601,12 +635,36 @@ export function PropertyAreaPage() {
     goToStep('sede')
   }
 
+  // Demo shapefile import: fill the active step with sample data. The chosen file
+  // is intentionally ignored for now (see lib/shapefileDemo.ts) — these stand in
+  // for parsing a real shapefile so the import flow is demonstrable.
+  function importLimitShapefile() {
+    const ref = state.marker ?? state.center ?? BRAZIL_CENTER
+    perimeterCtl.reset({ vertices: fakeLimit(ref), closed: true, confirmed: false })
+  }
+
+  function importSedeShapefile() {
+    const point =
+      limitVertices.length >= 3
+        ? fakeHomestead(limitVertices)
+        : (state.marker ?? state.center ?? BRAZIL_CENTER)
+    placeHomestead(point)
+  }
+
+  function importCoverShapefile() {
+    if (limitVertices.length < 3) {
+      showNotice('Defina o limite antes de importar a cobertura.')
+      return
+    }
+    landCoverCtl.reset([...coverPolygons, ...fakeCover(limitVertices)])
+  }
+
   // The shared blue "you are here" dot, sourced from the ambient watch while
   // drawing and from the walk's own live position while walking — same pin.
   function currentLocationDot(): { position: LatLng; accuracy: number | null } | null {
-    if (editorActive || sedeActive || coberturaActive) return liveLocation
     if (walkRecordingActive && walkCtl.currentPosition)
       return { position: walkCtl.currentPosition, accuracy: walkCtl.lastAccuracy }
+    if (editorActive || sedeActive || coberturaActive) return liveLocation
     return null
   }
   const locationDot = currentLocationDot()
@@ -751,11 +809,8 @@ export function PropertyAreaPage() {
               <LandCoverLayers
                 limit={limitVertices}
                 ctl={landCoverCtl}
-                onRejectOutside={() =>
-                  showNotice('A área não pode passar do limite do imóvel.')
-                }
                 // Freeze editing in review and while the location helper is open.
-                frozen={reviewing || locationHelperOpen}
+                frozen={reviewing || locationHelperOpen || walkRecording}
               />
             )}
             {/* Keep the homestead visible (read-only) on the later steps. */}
@@ -846,6 +901,31 @@ export function PropertyAreaPage() {
         {walkRecordingActive && (
           <WalkControls
             ctl={walkCtl}
+            stepName={
+              walkTarget === 'cobertura'
+                ? 'Cobertura do solo'
+                : 'Definir limites do imóvel'
+            }
+            targetName={
+              walkTarget === 'cobertura'
+                ? 'o perímetro da área'
+                : 'a divisa do imóvel'
+            }
+            finishResultName={
+              walkTarget === 'cobertura'
+                ? 'um perímetro da área'
+                : 'um perímetro'
+            }
+            idleTitle={
+              walkTarget === 'cobertura'
+                ? 'Caminhe pela área'
+                : 'Caminhe pelo limite'
+            }
+            drawLinkLabel={
+              walkTarget === 'cobertura'
+                ? 'desenhar a área no mapa'
+                : 'desenhar no mapa'
+            }
             onFinish={finishWalk}
             onDiscard={discardWalk}
             onExit={exitWalkToEditor}
@@ -865,6 +945,7 @@ export function PropertyAreaPage() {
             completedSteps={completedSteps}
             onGoToStep={goToStep}
             onOpenInfo={() => setInfoStep('limite')}
+            onImportShapefile={importLimitShapefile}
           />
         )}
 
@@ -879,6 +960,7 @@ export function PropertyAreaPage() {
             completedSteps={completedSteps}
             onGoToStep={goToStep}
             onOpenInfo={() => setInfoStep('sede')}
+            onImportShapefile={importSedeShapefile}
           />
         )}
 
@@ -889,10 +971,13 @@ export function PropertyAreaPage() {
             limit={limitVertices}
             onBack={() => goToStep('sede')}
             onAdvance={() => setReviewing(true)}
+            onStartWalk={startCoverWalk}
             canAdvance={coberturaValid}
             completedSteps={completedSteps}
             onGoToStep={goToStep}
             onOpenInfo={() => setInfoStep('cobertura')}
+            onNotice={showNotice}
+            onImportShapefile={importCoverShapefile}
           />
         )}
 

@@ -2,6 +2,7 @@ import type { LatLng } from '../pages/propertyAreaReducer'
 import type { Step } from '../lib/delimitationDraft'
 import { StepPanelShell } from './StepPanelShell'
 import { StepStepper } from './StepStepper'
+import { ShapefileActions } from './ShapefileActions'
 
 type SedeControlsProps = {
   homestead: LatLng | null
@@ -15,6 +16,8 @@ type SedeControlsProps = {
   completedSteps: Step[]
   onGoToStep: (step: Step) => void
   onOpenInfo: () => void
+  // Fills the homestead with sample data from an imported shapefile (demo).
+  onImportShapefile: () => void
 }
 
 function formatCoord([lat, lng]: LatLng): string {
@@ -33,10 +36,11 @@ function StepNav({
 }) {
   return (
     <div className="flex gap-2">
+      {/* Desktop goes back via the stepper above; the button stays mobile-only. */}
       <button
         type="button"
         onClick={onBack}
-        className="flex items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-4 py-2.5 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99]"
+        className="flex items-center justify-center gap-1.5 rounded-xl border border-paper-100 px-4 py-2.5 text-sm font-medium text-forest-700 transition hover:bg-paper-100/60 active:scale-[0.99] md:hidden"
       >
         <BackIcon />
         Voltar
@@ -60,6 +64,7 @@ function SedeBody({
   onBack,
   onAdvance,
   canAdvance,
+  onImportShapefile,
 }: Omit<SedeControlsProps, 'completedSteps' | 'onGoToStep' | 'onOpenInfo'>) {
   return (
     <div className="flex flex-col gap-4">
@@ -106,6 +111,12 @@ function SedeBody({
           </p>
         )}
       </div>
+
+      <ShapefileActions
+        layer="sede"
+        onImport={onImportShapefile}
+        canExport={homestead !== null}
+      />
     </div>
   )
 }

@@ -4,6 +4,11 @@ import { formatLength } from '../lib/geometry'
 
 type WalkControlsProps = {
   ctl: UseWalkTracking
+  stepName?: string
+  targetName?: string
+  finishResultName?: string
+  idleTitle?: string
+  drawLinkLabel?: string
   // Called when the user confirms finishing — the page converts the track into
   // an editable perimeter.
   onFinish: () => void
@@ -83,6 +88,7 @@ export function WalkControls(props: WalkControlsProps) {
           ) : (
             <CompactBar
               ctl={ctl}
+              idleTitle={props.idleTitle}
               onRequestFinish={() => setConfirmingFinish(true)}
             />
           )}
@@ -92,6 +98,7 @@ export function WalkControls(props: WalkControlsProps) {
       {confirmingFinish && (
         <FinishConfirm
           distance={formatLength(ctl.distanceMeters)}
+          targetName={props.finishResultName ?? 'um perímetro'}
           onCancel={() => setConfirmingFinish(false)}
           onConfirm={() => {
             setConfirmingFinish(false)
@@ -135,16 +142,18 @@ function SheetToggle({ open, onToggle }: { open: boolean; onToggle: () => void }
 // recording state. Plain text summary so the sheet can't open by accident.
 function CompactBar({
   ctl,
+  idleTitle,
   onRequestFinish,
 }: {
   ctl: UseWalkTracking
+  idleTitle?: string
   onRequestFinish: () => void
 }) {
   return (
     <div className="flex items-center gap-2 px-4 pb-4">
       <div className="min-w-0 flex-1">
         <p className="truncate font-display text-sm font-semibold text-forest-900">
-          {statusTitle(ctl.status)}
+          {statusTitle(ctl.status, idleTitle)}
         </p>
         <p className="truncate text-[11px] text-ink-600">
           {formatLength(ctl.distanceMeters)} percorridos
@@ -155,10 +164,13 @@ function CompactBar({
   )
 }
 
-function statusTitle(status: UseWalkTracking['status']): string {
+function statusTitle(
+  status: UseWalkTracking['status'],
+  idleTitle = 'Caminhe pelo limite',
+): string {
   if (status === 'recording') return 'Gravando o percurso'
   if (status === 'paused') return 'Percurso pausado'
-  return 'Caminhe pelo limite'
+  return idleTitle
 }
 
 // Delimitation steps. Selecting a location isn't a step (it's a map helper), so
@@ -166,6 +178,10 @@ function statusTitle(status: UseWalkTracking['status']): string {
 // future steps.
 function StepsNav({
   ctl,
+  stepName,
+  targetName,
+  idleTitle,
+  drawLinkLabel,
   onExit,
   onRequestFinish,
   onRequestDiscard,
@@ -180,13 +196,15 @@ function StepsNav({
       </span>
       <StepItem
         index={1}
-        name="Definir limites do imóvel"
-        summary={statusTitle(ctl.status)}
+        name={stepName ?? 'Definir limites do imóvel'}
+        summary={statusTitle(ctl.status, idleTitle)}
         done={false}
         defaultOpen
       >
         <WalkPanel
           ctl={ctl}
+          targetName={targetName}
+          drawLinkLabel={drawLinkLabel}
           onRequestFinish={onRequestFinish}
           onRequestDiscard={onRequestDiscard}
           onExit={onExit}
@@ -200,11 +218,15 @@ function StepsNav({
 // the recording controls for the current state.
 function WalkPanel({
   ctl,
+  targetName = 'a divisa do imóvel',
+  drawLinkLabel = 'desenhar no mapa',
   onRequestFinish,
   onRequestDiscard,
   onExit,
 }: {
   ctl: UseWalkTracking
+  targetName?: string
+  drawLinkLabel?: string
   onRequestFinish: () => void
   onRequestDiscard: () => void
   onExit: () => void
@@ -224,7 +246,7 @@ function WalkPanel({
 
       <p className="text-[13px] text-ink-600">
         {idle
-          ? 'Toque em "Iniciar caminhada" e percorra a divisa do imóvel com o celular em mãos. Todo o trajeto é gravado enquanto você caminha.'
+          ? `Toque em "Iniciar caminhada" e percorra ${targetName} com o celular em mãos. Todo o trajeto é gravado enquanto você caminha.`
           : 'Continue caminhando até dar a volta completa e toque em "Finalizar". Mantenha a tela ligada para maior precisão.'}
       </p>
 
@@ -255,7 +277,7 @@ function WalkPanel({
             className="inline-flex items-center gap-1 font-medium text-forest-700 underline underline-offset-2 transition hover:text-forest-800"
           >
             <DrawIcon />
-            desenhar no mapa
+            {drawLinkLabel}
           </button>
         </p>
       )}
@@ -395,10 +417,12 @@ function LowAccuracyBanner({ accuracy }: { accuracy: number }) {
 
 function FinishConfirm({
   distance,
+  targetName,
   onCancel,
   onConfirm,
 }: {
   distance: string
+  targetName: string
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -409,7 +433,7 @@ function FinishConfirm({
           Finalizar percurso?
         </h3>
         <p className="mt-2 text-sm text-ink-600">
-          O trajeto de {distance} será fechado e transformado em um perímetro com
+          O trajeto de {distance} será fechado e transformado em {targetName} com
           os pontos necessários. Você poderá revisar e ajustar depois.
         </p>
         <div className="mt-4 flex gap-2">

@@ -2,11 +2,15 @@ import { Polygon } from 'react-leaflet'
 import type { LatLng } from '../pages/propertyAreaReducer'
 import type { CoverPolygon, CoverType } from '../lib/delimitationDraft'
 import { coverTypeConfig } from '../lib/coverTypes'
+import { outsideLimit } from '../lib/geometry'
 import { PerimeterLayers, type PolygonColors } from './PerimeterLayers'
 import type { UseLandCover } from '../hooks/useLandCover'
 
 const LIMIT_STROKE = '#f4f1ea' // paper-50
 const LIMIT_CASING = '#1b4332' // forest-900
+// The excess that sits outside the limit (cut on save), flagged in red.
+const OUTSIDE_STROKE = '#dc2626' // red-600
+const OUTSIDE_FILL = '#ef4444' // red-500
 
 function colorsFor(type: CoverType): PolygonColors {
   const c = coverTypeConfig(type)
@@ -17,7 +21,6 @@ function colorsFor(type: CoverType): PolygonColors {
 type LandCoverLayersProps = {
   limit: LatLng[]
   ctl: UseLandCover
-  onRejectOutside: () => void
   // When true, the active polygon is shown read-only (no add/drag) — e.g. in
   // review or while the location helper navigates the map.
   frozen?: boolean
@@ -31,7 +34,6 @@ type LandCoverLayersProps = {
 export function LandCoverLayers({
   limit,
   ctl,
-  onRejectOutside,
   frozen = false,
 }: LandCoverLayersProps) {
   return (
@@ -64,23 +66,39 @@ export function LandCoverLayers({
           <CoverShape key={p.id} polygon={p} />
         ))}
 
-      {/* The active polygon being drawn/edited, in its type color, constrained
-          so its vertices can never leave the limit. */}
+      {/* The active polygon being drawn/edited, in its type color. Drawing is
+          free (points may go outside the limit); the excess is flagged red below
+          and trimmed to the limit when the area is saved. */}
       {ctl.isEditing && ctl.activeType && (
-        <PerimeterLayers
-          vertices={ctl.editor.vertices}
-          closed={ctl.editor.closed}
-          selectedIndex={ctl.editor.selectedIndex}
-          editable={!frozen}
-          onAddVertex={ctl.editor.addVertex}
-          onInsertVertex={ctl.editor.insertVertex}
-          onSelectVertex={ctl.editor.select}
-          onDragStart={ctl.editor.startDrag}
-          onDragVertex={ctl.editor.dragVertex}
-          colors={colorsFor(ctl.activeType)}
-          constrainTo={limit}
-          onRejectOutside={onRejectOutside}
-        />
+        <>
+          {limit.length >= 3 &&
+            outsideLimit(ctl.editor.vertices, limit).map((ring, i) => (
+              <Polygon
+                key={`outside-${i}`}
+                positions={ring}
+                interactive={false}
+                pathOptions={{
+                  color: OUTSIDE_STROKE,
+                  weight: 2,
+                  dashArray: '5 5',
+                  fillColor: OUTSIDE_FILL,
+                  fillOpacity: 0.45,
+                }}
+              />
+            ))}
+          <PerimeterLayers
+            vertices={ctl.editor.vertices}
+            closed={ctl.editor.closed}
+            selectedIndex={ctl.editor.selectedIndex}
+            editable={!frozen}
+            onAddVertex={ctl.editor.addVertex}
+            onInsertVertex={ctl.editor.insertVertex}
+            onSelectVertex={ctl.editor.select}
+            onDragStart={ctl.editor.startDrag}
+            onDragVertex={ctl.editor.dragVertex}
+            colors={colorsFor(ctl.activeType)}
+          />
+        </>
       )}
     </>
   )
