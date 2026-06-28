@@ -29,7 +29,7 @@ export function OfflineStatusChip({ online, download }: Props) {
     return (
       <span className="flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium text-paper-50">
         <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-        Offline · mapa pronto
+        Offline
       </span>
     )
   }
@@ -38,7 +38,7 @@ export function OfflineStatusChip({ online, download }: Props) {
   return (
     <span className="flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium text-paper-50">
       <span className="h-1.5 w-1.5 rounded-full bg-red-400" />
-      Offline · sem mapa
+      Offline
     </span>
   )
 }
