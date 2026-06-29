@@ -13,8 +13,8 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'CAR Geo — Campo',
-        short_name: 'CAR Geo',
+        name: 'Solumn GEOCAR',
+        short_name: 'Solumn GEOCAR',
         description: 'Coleta de dados geoespaciais para o Cadastro Ambiental Rural',
         theme_color: '#1a3a1f',
         background_color: '#1a3a1f',

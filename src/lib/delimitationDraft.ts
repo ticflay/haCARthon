@@ -30,6 +30,22 @@ export type WalkTrack = {
 // share the same persistent map; `activeStep` is the one being edited.
 export type Step = 'limite' | 'sede' | 'cobertura' | 'servidao' | 'app' | 'reserva'
 
+// Canonical step order — drives the stepper and the "Etapa X de N" counter.
+export const STEP_ORDER: Step[] = [
+  'limite',
+  'sede',
+  'cobertura',
+  'servidao',
+  'app',
+  'reserva',
+]
+
+// The collapsed-bar badge, e.g. "1 de 6". Derived from STEP_ORDER so the total
+// stays correct as steps are added — never hardcode "N de 4".
+export function stepBadge(step: Step): string {
+  return `${STEP_ORDER.indexOf(step) + 1} de ${STEP_ORDER.length}`
+}
+
 // How a typed area is drawn: a closed polygon, or an open line the user widths
 // into a corridor (roads, power lines).
 export type LayerGeometry = 'polygon' | 'line'

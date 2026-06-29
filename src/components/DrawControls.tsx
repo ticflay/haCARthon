@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import type { UsePerimeter } from '../hooks/usePerimeter'
 import type { DelimitationMethod, Step } from '../lib/delimitationDraft'
+import { stepBadge } from '../lib/delimitationDraft'
 import type { LatLng } from '../pages/propertyAreaReducer'
 import {
   edgeLengths,
@@ -10,6 +11,7 @@ import {
   polygonAreaSquareMeters,
 } from '../lib/geometry'
 import { StepStepper } from './StepStepper'
+import { StepPanelShell } from './StepPanelShell'
 import type { StepSummary } from './LayerSummaries'
 
 type DrawControlsProps = {
@@ -27,7 +29,7 @@ type DrawControlsProps = {
   // Stepper state — the shared vertical stepper keeps earlier steps visible.
   completedSteps: Step[]
   onGoToStep: (step: Step) => void
-  // Opens the step's explanation popup.
+  // Opens the step's explanation popup (the "i" on the collapsed bar header).
   onOpenInfo: () => void
   // Per-step summaries for the collapsed stepper rows (desktop only).
   summaries?: Partial<Record<Step, StepSummary>>
@@ -62,9 +64,6 @@ function areaSummary(ctl: UsePerimeter): string {
  */
 export function DrawControls(props: DrawControlsProps) {
   const { ctl, method } = props
-  // Mobile sheet: collapsed (thin bar, default) or open (full details). Starts
-  // collapsed so the map is dominant and the panel never "opens by itself".
-  const [sheetOpen, setSheetOpen] = useState(false)
   // Confirmation for the destructive "discard all points".
   const [confirmingClear, setConfirmingClear] = useState(false)
   const requestClear = () => setConfirmingClear(true)
@@ -100,48 +99,34 @@ export function DrawControls(props: DrawControlsProps) {
     </div>
   )
 
-  const steps = (
-    <StepStepper
-      activeStep="limite"
-      completed={props.completedSteps}
-      onGoToStep={props.onGoToStep}
-      onOpenInfo={props.onOpenInfo}
-      summaries={props.summaries}
-    >
-      {drawingTools}
-    </StepStepper>
+  // Mobile collapsed bar: the area summary plus the most useful quick actions.
+  // The step badge, title and "i" live in the shared shell header (next to
+  // "Detalhes") — same as the other steps.
+  const compactActions = (
+    <CompactActions
+      ctl={ctl}
+      onConfirm={props.onConfirm}
+      onAdvance={props.onAdvance}
+    />
   )
 
   return (
     <>
-      {/* Desktop: fixed left sidebar over the persistent map. */}
-      <aside className="pointer-events-auto absolute bottom-0 left-0 top-0 z-1000 hidden w-1/5 flex-col bg-paper-50 shadow-2xl shadow-forest-900/20 md:flex">
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
-          {steps}
-        </div>
-      </aside>
-
-      {/* Mobile: bottom sheet with two states — collapsed (thin bar) / open
-          (full). One labeled button toggles between them; nothing else does. */}
-      <div className="pointer-events-none absolute inset-0 z-1000 flex items-end md:hidden">
-        <div
-          className={`pointer-events-auto flex w-full flex-col bg-paper-50 shadow-2xl shadow-forest-900/25 animate-sheet-in ${sheetOpen ? 'h-full rounded-none' : 'rounded-t-2xl'}`}
+      <StepPanelShell
+        badge={stepBadge('limite')}
+        title={EDITOR_TITLE}
+        compactActions={compactActions}
+        onOpenInfo={props.onOpenInfo}
+      >
+        <StepStepper
+          activeStep="limite"
+          completed={props.completedSteps}
+          onGoToStep={props.onGoToStep}
+          summaries={props.summaries}
         >
-          <SheetToggle open={sheetOpen} onToggle={() => setSheetOpen((v) => !v)} />
-          {sheetOpen ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4">
-              {steps}
-            </div>
-          ) : (
-            <CompactBar
-              ctl={ctl}
-              onConfirm={props.onConfirm}
-              onAdvance={props.onAdvance}
-              onOpenInfo={props.onOpenInfo}
-            />
-          )}
-        </div>
-      </div>
+          {drawingTools}
+        </StepStepper>
+      </StepPanelShell>
 
       {confirmingClear && (
         <ClearConfirm
@@ -176,64 +161,27 @@ type WalkActions = {
   onContinueWalk: () => void
 }
 
-// The single, labeled control that opens/collapses the sheet. The grabber above
-// is purely decorative ("this is a sheet") — only the button below toggles, so
-// there is no misleading drag affordance and no accidental tap target.
-function SheetToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  return (
-    <div className="flex shrink-0 flex-col items-center pt-2">
-      <span className="h-1.5 w-10 rounded-full bg-paper-100" aria-hidden="true" />
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-label={open ? 'Recolher painel' : 'Abrir detalhes'}
-        className="mt-1 flex w-full items-center justify-center gap-1.5 py-3 text-sm font-medium text-forest-700 transition hover:bg-paper-100/50 active:scale-[0.99]"
-      >
-        {open ? <ChevronDownIcon /> : <ChevronUpIcon />}
-        {open ? 'Recolher' : 'Detalhes'}
-      </button>
-    </div>
-  )
-}
-
-// Mobile compact view: a one-line summary plus the most useful quick actions.
-// The summary is plain text (not a tap target) so the sheet can't open by
-// accident — only the SheetToggle button opens it. When a vertex is selected
-// (tapped on the map), surface "remove point" here too.
-function CompactBar({
+// Mobile compact actions, shown under the shared shell header (badge + title +
+// "i" + "Detalhes" live in the header). A one-line summary plus the most useful
+// quick actions; when a vertex is selected (tapped on the map), surface
+// "remove point" too.
+function CompactActions({
   ctl,
   onConfirm,
   onAdvance,
-  onOpenInfo,
 }: {
   ctl: UsePerimeter
   onConfirm: () => void
   onAdvance: () => void
-  onOpenInfo: () => void
 }) {
   const selected = ctl.selectedIndex
 
   return (
-    <div className="flex flex-col gap-2 px-4 pb-4">
+    <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <span className="flex h-6 shrink-0 items-center rounded-full bg-forest-600/10 px-2 text-[11px] font-semibold text-forest-700">
-          1 de 4
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-sm font-semibold text-forest-900">
-            {EDITOR_TITLE}
-          </p>
-          <p className="truncate text-[11px] text-ink-600">{areaSummary(ctl)}</p>
-        </div>
-        <button
-          type="button"
-          onClick={onOpenInfo}
-          aria-label="O que é esta etapa?"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-forest-600/30 font-serif text-[14px] font-semibold italic text-forest-700 transition hover:bg-forest-600/10 active:scale-95"
-        >
-          i
-        </button>
+        <p className="min-w-0 flex-1 truncate text-[11px] text-ink-600">
+          {areaSummary(ctl)}
+        </p>
         {!ctl.confirmed && (
           <>
             <IconButton onClick={ctl.undo} disabled={!ctl.canUndo} label="Desfazer">
@@ -760,14 +708,6 @@ function ChevronDownIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m6 9 6 6 6-6" />
-    </svg>
-  )
-}
-
-function ChevronUpIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m18 15-6-6-6 6" />
     </svg>
   )
 }

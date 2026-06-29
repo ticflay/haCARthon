@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import type { LatLng } from '../pages/propertyAreaReducer'
 import type { Step } from '../lib/delimitationDraft'
+import { stepBadge } from '../lib/delimitationDraft'
 import { groupByType, indexInType, type LayerKind } from '../lib/coverTypes'
 import { bufferLine, clippedArea, formatArea, formatLength, perimeterMeters } from '../lib/geometry'
 import type { UseTypedLayer } from '../hooks/useLandCover'
@@ -169,7 +170,7 @@ export function TypedLayerControls<T extends string>({
   return (
     <>
       <StepPanelShell
-        badge={kind.badge}
+        badge={stepBadge(kind.step)}
         title={kind.title}
         compactActions={compactActions}
         onOpenInfo={onOpenInfo}

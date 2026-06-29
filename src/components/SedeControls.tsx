@@ -1,5 +1,6 @@
 import type { LatLng } from '../pages/propertyAreaReducer'
 import type { Step } from '../lib/delimitationDraft'
+import { stepBadge } from '../lib/delimitationDraft'
 import { StepPanelShell } from './StepPanelShell'
 import { StepStepper } from './StepStepper'
 import type { StepSummary } from './LayerSummaries'
@@ -145,7 +146,7 @@ export function SedeControls({
 
   return (
     <StepPanelShell
-      badge="2 de 4"
+      badge={stepBadge('sede')}
       title="Sede do imóvel"
       compactActions={compactActions}
       onOpenInfo={onOpenInfo}

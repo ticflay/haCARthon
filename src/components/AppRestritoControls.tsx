@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { LatLng } from '../pages/propertyAreaReducer'
 import type { Step } from '../lib/delimitationDraft'
 import type { AppType } from '../lib/delimitationDraft'
+import { stepBadge } from '../lib/delimitationDraft'
 import { APP_GROUPS, APP_KIND, appTypeConfig } from '../lib/appTypes'
 import { groupByType, indexInType } from '../lib/coverTypes'
 import { bufferLine, clippedArea, formatArea, formatLength, perimeterMeters } from '../lib/geometry'
@@ -160,7 +161,7 @@ export function AppRestritoControls({
   return (
     <>
       <StepPanelShell
-        badge={APP_KIND.badge}
+        badge={stepBadge(APP_KIND.step)}
         title={APP_KIND.title}
         compactActions={compactActions}
         onOpenInfo={onOpenInfo}
