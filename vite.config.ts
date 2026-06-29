@@ -41,6 +41,10 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Precache the app shell + static assets (logo, icons) so the UI and
+        // brand render fully offline. The logo is ~1.9 MB, so raise the cap.
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
+        maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         runtimeCaching: [
           {
             // Esri World Imagery satellite tiles — CacheFirst for offline use.
